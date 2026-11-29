@@ -455,6 +455,43 @@ def test_the_windows_server_that_doesnt_start_is_said_so_in_time(tmp_path):
     assert proc.returncode == 1 and "didn't start within 0.5 seconds" in err
 
 
+@pytest.mark.parametrize("signals", [1, 2])
+def test_a_signal_ends_the_app_in_the_browser_even_when_its_server_is_held_up(tmp_path, signals):
+    """In the browser, a signal only asked the window's server to stop, which it reads from its event loop, and main
+    waited for the server's thread with no limit: with the loop held up, Ctrl+C and SIGTERM did nothing, and the app
+    couldn't be ended but by SIGKILL (until Nov 2026). It is given SERVER_STOP_SECONDS once asked, and says so when it
+    gives up; a second signal ends it at once."""
+    import re
+    import signal
+
+    import httpx
+    more = ("app.SERVER_STOP_SECONDS = 1.5\n"
+            "manager.Manager.stop_checks = lambda self: time.sleep(600)")      # on the server's event loop
+    proc, url, _ = run_app(tmp_path, more=more)
+    try:
+        assert url, proc.stderr.read() if proc.poll() is not None else "no address printed"
+        base, token = re.match(r"(.*)/#t=(.*)", url).groups()
+        threading.Thread(target=lambda: httpx.post(f"{base}/api/check", json={"stop": True},
+                                                   headers={"X-Token": token}, timeout=60), daemon=True).start()
+        time.sleep(0.5)
+        started = time.monotonic()
+        for _ in range(signals):
+            proc.send_signal(signal.SIGTERM)
+            time.sleep(0.2)
+        _, err = proc.communicate(timeout=20)
+        took = time.monotonic() - started
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+    if signals == 1:
+        assert took < 1.5 + 3, took
+        assert "server didn't stop within 1.5 seconds of being asked to" in err
+    else:
+        assert took < 3, took
+        assert "didn't stop within" not in err
+
+
 def test_a_sessions_proxy_ends_and_takes_its_files_with_it_whatever_its_workers_wait_on(monkeypatch, ended):
     """Once its Claude Code had gone, the proxy's asyncio.run gave its workers 300 s, Python then waited for each for
     good, and the session's files (its token, and what the window lists of it) went only after that (until Nov

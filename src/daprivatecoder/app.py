@@ -293,18 +293,41 @@ def own_dialogs() -> None:
         set_for_self("GTK_USE_PORTAL", "0")
 
 
-def stop_on_signals(server) -> None:
+def stop_on_signals(server) -> threading.Event:
     """In the browser, the signals that end DA Private Coder (Ctrl+C, SIGTERM, a logout's SIGHUP) ask the server to stop,
-    as Quit does, so the window's server ends and the recent files list is put back; a second one stops without waiting for open requests. Until Nov 2026 Ctrl+C was a
-    KeyboardInterrupt in the main thread's join of the server's thread, which Python 3.12 then takes for ended: the
-    process left with that thread killed and none of this done, and SIGTERM and SIGHUP had no handler at all (DA
-    Toolkit's stop_on_signals). The app window has its own (on_started)."""
+    as Quit does, so the window's server ends and the recent files list is put back; a second one stops without waiting
+    for open requests, and ends the process at once (the event returned is set then: wait_for_server). Until Nov 2026
+    Ctrl+C was a KeyboardInterrupt in the main thread's join of the server's thread, which Python 3.12 then takes for
+    ended: the process left with that thread killed and none of this done, and SIGTERM and SIGHUP had no handler at all
+    (DA Toolkit's stop_on_signals). The app window has its own (on_started)."""
+    again = threading.Event()
+
     def stop(signum, frame) -> None:
         if server.should_exit:
             server.force_exit = True
+            again.set()
         server.should_exit = True
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, stop)
+    return again
+
+
+def wait_for_server(thread: threading.Thread, server, again: threading.Event | None = None,
+                    stop_seconds: float | None = None) -> bool:
+    """In the browser: until the server's thread ends (Quit in the page, a signal), but once it was asked to stop, no
+    longer than SERVER_STOP_SECONDS, and not at all after a second signal; whether it ended. The server reads that it
+    was asked from its event loop: one held up by something that never answered never would, and the process stayed,
+    Ctrl+C and SIGTERM read and nothing done about them, until Nov 2026 (DA Toolkit's wait_for_server). What isn't
+    done by then is let go (leaving.leave)."""
+    stop_seconds = SERVER_STOP_SECONDS if stop_seconds is None else stop_seconds
+    asked = None
+    while thread.is_alive():
+        thread.join(0.2)
+        if server.should_exit:
+            asked = asked if asked is not None else time.monotonic()
+            if (again is not None and again.is_set()) or time.monotonic() - asked >= stop_seconds:
+                return not thread.is_alive()
+    return True
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -387,7 +410,7 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         if use_browser:
-            stop_on_signals(server)
+            again = stop_on_signals(server)
             told = f"{NAME} is running. Open this address (keep it to yourself: it opens the app):\n{url}"
             if args.no_open or sys.stdout.isatty():
                 print(told, flush=True)
@@ -401,8 +424,10 @@ def main(argv: list[str] | None = None) -> None:
                     open_in_browser()                # a page of its own, on a code of its own
                     return "browser"
                 shown["show"] = open_again
-            while thread.is_alive():          # until Quit in the page, or Ctrl+C
-                thread.join(0.5)
+            # until Quit in the page, or Ctrl+C; once asked, SERVER_STOP_SECONDS at most
+            if not wait_for_server(thread, server, again) and not again.is_set():
+                print(f"{NAME}'s server didn't stop within {SERVER_STOP_SECONDS:g} seconds of being asked to, so "
+                      f"{NAME} was ended without waiting for it.", file=sys.stderr, flush=True)
         else:
             import webview
             from gi.repository import GLib
@@ -450,6 +475,7 @@ def main(argv: list[str] | None = None) -> None:
         if desktop is not None:
             desktop.closing.set()
         server.should_exit = True
-        thread.join(timeout=SERVER_STOP_SECONDS)
+        # in the browser, wait_for_server has waited for it already, as long as it is waited for
+        thread.join(timeout=1 if use_browser else SERVER_STOP_SECONDS)
         # and the process ends, whatever its workers still wait on (a keyring, a share): Python would wait for them
         leaving.leave()
