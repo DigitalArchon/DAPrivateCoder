@@ -28,15 +28,30 @@ the window asks, No the default, and a No is kept for that origin, not asked aga
 asks in a terminal). Without that it is refused, in words naming the address and the ways out (KeyInTheClear).
 A key already going there when this version first reads it (stored before origins were kept) takes that address's
 origin, as any such key does, but is not taken as agreed (nothing is grandfathered): it is held back until the user
-says Yes."""
+says Yes.
+
+A keyring that is locked asks for its password and waits for the answer, for good when nobody is there to give it (no
+prompt shown, or one nobody sees), and a Secret Service that has hung never answers at all. So the keyring is asked on a
+thread of its own, one call at a time, and a call it hasn't answered in ANSWER_SECONDS fails as a locked keyring does
+(NotAnswering, a KeyringUnavailable): the window, the proxy and the commands go on, saying why there is no key. While a
+call that went unanswered is still waiting, the calls after it fail at once rather than wait behind it; a call given up
+before its turn came is never made late; once the keyring answers (its password given), it is asked again as before.
+Until Nov 2026 every call waited for the keyring on the caller's own thread: the window's look at what is set up, every
+20 s, stopped for good behind a locked keyring, and its worker threads with it (DA Media Browser's creds.py)."""
 
 from __future__ import annotations
+
+import queue
+import threading
 
 import keyring
 import keyring.core
 from keyring.errors import PasswordDeleteError
 
 from .providers import PROVIDERS
+
+# how long the keyring is given to answer a call before it is taken as locked (NotAnswering)
+ANSWER_SECONDS = 2.0
 
 SERVICE = "daprivatecoder"
 USER = "nanogpt"            # NanoGPT's key: private and TEE sessions, web search, and a standard one on NanoGPT
@@ -63,6 +78,72 @@ class KeyUnusable(KeyringUnavailable):
     """The key stored, or to be stored, has a character no HTTP header can carry. A KeyringUnavailable,
     so whatever says why there is no key to send (the proxy, the web search, the window, the commands)
     says this too, rather than sending it to be quoted back in an error."""
+
+
+class NotAnswering(KeyringUnavailable):
+    """The keyring didn't answer in ANSWER_SECONDS, or a call before this one is still waiting for it: taken as a
+    locked keyring is."""
+
+    def __init__(self) -> None:
+        super().__init__(f"Your keyring didn't answer in {ANSWER_SECONDS:g} seconds: it may be locked, waiting for its "
+                         "password. Unlock it, then try again.")
+
+
+class _Call:
+    """One call of the keyring's, made on its own thread (`_ask`)."""
+
+    def __init__(self, fn) -> None:
+        self.fn = fn
+        self.done = threading.Event()
+        self.value = None
+        self.error: BaseException | None = None
+        self.given_up = False
+
+
+_calls: queue.Queue = queue.Queue()
+_calls_lock = threading.Lock()
+_asker: threading.Thread | None = None
+_current: _Call | None = None
+
+
+def _ask() -> None:
+    """The keyring's own thread: each call in turn, but one its caller has given up on before its turn came."""
+    global _current
+    while True:
+        call = _calls.get()
+        with _calls_lock:
+            if call.given_up:
+                continue                    # its caller went on without it: never made late
+            _current = call
+        try:
+            call.value = call.fn()
+        except BaseException as e:  # noqa: BLE001 - handed to the caller
+            call.error = e
+        with _calls_lock:
+            _current = None
+        call.done.set()
+
+
+def _call(fn):
+    """fn() on the keyring's own thread: what it returns, or raises; NotAnswering when it hasn't answered in
+    ANSWER_SECONDS, or a call before it is still waiting for an answer that didn't come in time."""
+    global _asker
+    call = _Call(fn)
+    with _calls_lock:
+        if _current is not None and _current.given_up:
+            raise NotAnswering()
+        if _asker is None or not _asker.is_alive():
+            _asker = threading.Thread(target=_ask, daemon=True, name="daprivatecoder-keyring")
+            _asker.start()
+        _calls.put(call)
+    if not call.done.wait(ANSWER_SECONDS):
+        with _calls_lock:
+            call.given_up = True
+        if not call.done.is_set():
+            raise NotAnswering()
+    if call.error is not None:
+        raise call.error
+    return call.value
 
 
 # whose key, in what is said of it (providers.py)
@@ -95,7 +176,7 @@ def _get(service: str, user: str) -> str | None:
     if (service, user) in _known:
         return _known[(service, user)]
     try:
-        value = _backend().get_password(service, user)
+        value = _call(lambda: _backend().get_password(service, user))
     except KeyringUnavailable:
         raise
     except Exception as e:  # noqa: BLE001 - locked, not running yet (never kept: asked again)
@@ -181,7 +262,7 @@ def _held_to(user: str, provider: str, base_url: str) -> None:
 
 def _keep(user: str, value: str) -> None:
     try:
-        _backend().set_password(SERVICE, user, value)
+        _call(lambda: _backend().set_password(SERVICE, user, value))
     except KeyringUnavailable:
         raise
     except Exception as e:  # noqa: BLE001 - said to the user as it is
@@ -190,7 +271,7 @@ def _keep(user: str, value: str) -> None:
 
 
 def _drop(user: str) -> None:
-    try:
+    def drop() -> None:
         backend = _backend()
         try:
             backend.delete_password(SERVICE, user)
@@ -200,6 +281,8 @@ def _drop(user: str) -> None:
             # Toolkit's creds.delete_secret; until Nov 2026 the key was taken as gone)
             if backend.get_password(SERVICE, user) is not None:
                 raise
+    try:
+        _call(drop)
     except KeyringUnavailable:
         raise
     except Exception as e:  # noqa: BLE001 - locked, say: said to the user as it is
@@ -323,7 +406,7 @@ def keep_address(setting: str, value: str) -> None:
     if _known.get((SERVICE, user)) == value:
         return                                # it has it already: nothing is written
     try:
-        _backend().set_password(SERVICE, user, value)
+        _call(lambda: _backend().set_password(SERVICE, user, value))
     except KeyringUnavailable:
         raise
     except Exception as e:  # noqa: BLE001 - said to the user as it is
@@ -335,7 +418,7 @@ def forget_address(setting: str) -> None:
     """Take the address kept for `setting` out of the keyring, if there is one."""
     user = ADDRESS.format(setting)
     try:
-        _backend().delete_password(SERVICE, user)
+        _call(lambda: _backend().delete_password(SERVICE, user))
     except PasswordDeleteError:
         pass
     except KeyringUnavailable:
