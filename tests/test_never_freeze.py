@@ -931,6 +931,67 @@ async def test_a_reply_passed_on_stops_once_da_private_coder_is_closed(watching)
                                                                    "switched off for VSCodium")
 
 
+def test_a_reply_stopped_on_its_way_says_its_request_was_sent(tmp_path, monkeypatch):
+    """A reply stopped as it passed to Claude Code, DA Private Coder closed meanwhile (or the editor's switch changed),
+    said "so nothing was sent", the gate's words for a request refused before it went: the request had been sent, and
+    billed (until Nov 2026). What it says now is what happened."""
+    from daprivatecoder import gate
+    settings = tmp_path / "settings.json"
+    settings.write_text("{}")                          # VSCodium's switch: back to normal
+    g = gate.Gate("private", [("VSCodium", settings)], str(tmp_path))
+    monkeypatch.setattr(gate, "window_open", lambda: False)
+    assert "is closed, so nothing was sent" in g.why()
+    said = g.why_replying()
+    assert "nothing was sent" not in said and said.startswith("DA Private Coder was closed after this request was sent.")
+    monkeypatch.setattr(gate, "window_open", lambda: True)
+    assert "switched off for VSCodium (Back to normal), so nothing was sent" in g.why()
+    said = g.why_replying()
+    assert "nothing was sent" not in said
+    assert "switched off for VSCodium (Back to normal), a change made after this request was sent" in said
+
+
+async def test_a_reply_stopped_on_its_way_is_said_in_the_reply_gates_words(watching):
+    """The proxy asks its reply gate (gate.Gate.why_replying) while a reply passes, its gate as each request begins."""
+    import asyncio
+
+    from test_proxy import call, make, message, parse
+    slow = SlowModel()
+    p, _ = make(fake=slow)
+    closed = {"now": False}
+    p._gate = lambda: "nothing was sent" if closed["now"] else ""
+    p._reply_gate = lambda: "DA Private Coder was closed after this request was sent." if closed["now"] else ""
+
+    async def quit_soon():
+        await asyncio.sleep(0.4)
+        closed["now"] = True
+    started = time.monotonic()
+    answer, _ = await asyncio.gather(call(p, "POST", "/v1/messages", message("private/glm-5-3")), quit_soon())
+    assert time.monotonic() - started < 2 and slow.closed
+    name, last = parse(answer.content)[-1]
+    assert name == "error" and last["error"]["message"] == ("The reply was stopped there: DA Private Coder was closed "
+                                                            "after this request was sent.")
+
+
+def test_a_sessions_proxy_is_given_its_gate_for_replies_on_their_way(monkeypatch, ended):
+    import socket
+
+    from daprivatecoder import cli, gate, launcher, proxy
+    made: list = []
+
+    async def served(p, sock, ready=None, parent=None):
+        made.append(p)
+    monkeypatch.setattr(proxy, "serve", served)
+    monkeypatch.setattr(launcher, "die_with_parent", lambda parent: None)
+    monkeypatch.setenv("DAPRIVATECODER_TOKEN", "t" * 40)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen()
+    assert cli.main(["serve", "--profile", "private", "--fd", str(sock.detach())]) == 0
+    [p] = made
+    assert p._gate.__func__ is gate.Gate.why and p._reply_gate.__func__ is gate.Gate.why_replying
+    assert p._gate.__self__ is p._reply_gate.__self__
+
+
 async def test_a_reply_is_given_a_limit_in_all_whatever_keeps_it_alive(watching, monkeypatch):
     """The provider's timeouts are each read's (600 s in the proxy, 300 s in Private Mode), which a stream's
     keep-alives start again: a reply that never ended was waited on for good (until Nov 2026)."""

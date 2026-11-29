@@ -484,8 +484,9 @@ def _serve(args) -> int:
               folder=os.getcwd(), editor=", ".join(name for name, _ in editors),
               **({"began_on": args.began_on} if args.began_on else {}))
     # only while DA Private Coder is open, and the editor that started it (if one did) still runs its profile
+    allowed = gate.Gate(profile.name, editors)
     p = proxy.Proxy(profile, cfg.base_url, token, log=log, provider_url=cfg.provider_url(profile),
-                    gate=gate.Gate(profile.name, editors).why,
+                    gate=allowed.why, reply_gate=allowed.why_replying,
                     # whether to name the provider behind each TEE reply, as the settings file says now
                     name_upstreams=lambda: config.names_upstreams(cfg.path))
 

@@ -657,14 +657,17 @@ class Proxy:
                  plain_client: PlainClientFactory | None = None, tee_check: TeeCheck = attest_tee_for_replies,
                  provider_capabilities_loader: Callable[[], Awaitable[dict | None]] | None = None,
                  gate: Callable[[], str] | None = None, name_upstreams: Callable[[], bool] | None = None,
-                 tinfoil: Callable[..., object] = tinfoil_client, chutes: Callable[..., object] = chutes_client):
+                 tinfoil: Callable[..., object] = tinfoil_client, chutes: Callable[..., object] = chutes_client,
+                 reply_gate: Callable[[], str] | None = None):
         """`base_url` and `key` are NanoGPT's (private and TEE models); a standard profile's provider
         is at `provider_url`, with `provider_key`. `gate` says why nothing may be sent now ("": it may;
         gate.py: DA Private Coder closed, the editor switched off). `name_upstreams` says whether to name
         the provider behind each TEE reply now (config.names_upstreams: the user's choice, off by default,
         asked before each reply's check); without it, none is. `tinfoil` and `chutes` make the sealed clients
-        of Tinfoil's and Chutes' addresses (tests give their own)."""
+        of Tinfoil's and Chutes' addresses (tests give their own). `reply_gate` is `gate` as asked while a reply is
+        passing to Claude Code (gate.Gate.why_replying: the request was sent, its reply is stopped); `gate` without it."""
         self._gate = gate
+        self._reply_gate = reply_gate
         self._name_upstreams = name_upstreams
         self.profile = profile
         self.base_url = check_url(base_url, "NanoGPT's base URL").rstrip("/")
@@ -1413,8 +1416,8 @@ class Proxy:
         if not data.get("stream"):
             stats: dict = {}
             try:
-                reply = await message(ReplyWatch(self._gate, model).events(events), model, estimate, stats=stats,
-                                      thinking=show)
+                watch = ReplyWatch(self._reply_gate or self._gate, model)
+                reply = await message(watch.events(events), model, estimate, stats=stats, thinking=show)
             except Exception as e:  # noqa: BLE001
                 refusal = Refused(403 if not e.retry else 502, str(e), "permission_error" if not e.retry else "api_error",
                                   retry=e.retry) if isinstance(e, ReplyStopped) \
@@ -1429,7 +1432,7 @@ class Proxy:
         async def body():
             stats: dict = {}
             n = 0
-            watch = ReplyWatch(self._gate, model)
+            watch = ReplyWatch(self._reply_gate or self._gate, model)
             try:
                 # sse pings every few seconds while the model is quiet, so it is looked at then too
                 async with aclosing(sse(events, model, estimate, stats=stats, thinking=show)) as chunks:
@@ -1538,7 +1541,7 @@ class Proxy:
             usage = UsageReader()
             whole = b"" if "json" in resp.headers.get("content-type", "") else None
             broken = ""
-            watch = ReplyWatch(self._gate, model)
+            watch = ReplyWatch(self._reply_gate or self._gate, model)
             try:
                 try:
                     async for chunk in resp.aiter_bytes():     # decoded here: Claude Code gets plain bytes

@@ -128,12 +128,26 @@ class Gate:
         return self._stamped(folders.path(), read)
 
     def why(self) -> str:
+        """Why this session may not send now ("" when it may): asked as each request begins, so nothing was sent."""
+        return self._why(replying=False)
+
+    def why_replying(self) -> str:
+        """The same, asked while a reply to a request already sent is passing to Claude Code (proxy.ReplyWatch): said
+        as what happened then, the request sent and its reply stopped. Until Nov 2026 a reply stopped once DA Private
+        Coder was closed said "nothing was sent", which was not so."""
+        return self._why(replying=True)
+
+    def _why(self, replying: bool) -> str:
         from .editor import PER_FOLDER
         label = LABELS.get(self.profile, self.profile)
+        # how it ends: nothing sent, or a request sent before the change and its reply stopped (ReplyWatch says so)
+        so = "a change made after this request was sent" if replying else "so nothing was sent"
         if not window_open():
             hint = (f" For Claude instead, set this folder to run as usual there (or switch {self.editors[0][0]} back "
                     "to normal) and start a new conversation.") if self.editors else ""
-            return f"DA Private Coder is closed, so nothing was sent. Open it to go on with this conversation.{hint}"
+            closed = ("DA Private Coder was closed after this request was sent" if replying
+                      else "DA Private Coder is closed, so nothing was sent")
+            return f"{closed}. Open it to go on with this conversation.{hint}"
         if not self.editors:
             return ""
         said = ""
@@ -146,14 +160,14 @@ class Gate:
                 if runs is None or runs == self.profile:
                     return ""
                 said = said or (
-                    f"This folder now runs DA Private Coder's {LABELS.get(runs, runs)} sessions in {name}, so nothing was "
-                    f"sent: this conversation was started as a {label} one. Start a new conversation." if runs else
-                    f"This folder now runs Claude as usual in {name}, so nothing was sent: this conversation was started "
-                    f"on DA Private Coder's {label} models. Start a new conversation to use Claude.")
+                    f"This folder now runs DA Private Coder's {LABELS.get(runs, runs)} sessions in {name}, {so}: this "
+                    f"conversation was started as a {label} one. Start a new conversation." if runs else
+                    f"This folder now runs Claude as usual in {name}, {so}: this conversation was started on DA "
+                    f"Private Coder's {label} models. Start a new conversation to use Claude.")
             elif named:
-                said = said or (f"{name}'s Claude Code now runs DA Private Coder's {LABELS.get(named, named)} sessions, so "
-                                f"nothing was sent: this conversation was started as a {label} one. Start a new conversation.")
+                said = said or (f"{name}'s Claude Code now runs DA Private Coder's {LABELS.get(named, named)} sessions, "
+                                f"{so}: this conversation was started as a {label} one. Start a new conversation.")
             else:
-                said = said or (f"DA Private Coder was switched off for {name} (Back to normal), so nothing was sent: this "
+                said = said or (f"DA Private Coder was switched off for {name} (Back to normal), {so}: this "
                                 "conversation was started on it. Start a new conversation to use Claude.")
         return said
