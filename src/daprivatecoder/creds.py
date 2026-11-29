@@ -37,10 +37,23 @@ thread of its own, one call at a time, and a call it hasn't answered in ANSWER_S
 call that went unanswered is still waiting, the calls after it fail at once rather than wait behind it; a call given up
 before its turn came is never made late; once the keyring answers (its password given), it is asked again as before.
 Until Nov 2026 every call waited for the keyring on the caller's own thread: the window's look at what is set up, every
-20 s, stopped for good behind a locked keyring, and its worker threads with it (DA Media Browser's creds.py)."""
+20 s, stopped for good behind a locked keyring, and its worker threads with it (DA Media Browser's creds.py).
+
+A locked keyring is asked to unlock only for something the user did (`users_own`: a command typed in a terminal, a
+session's proxy and web search, a change made in the window). Its unlock prompt is the desktop keyring's, not the
+app's: it stays up after the app has given up on it, and after the app has quit, and each call that asks while the
+keyring is locked queues another, KDE Wallet's one after another (14 after 12 starts of another DA app). Nor can a
+prompt be taken back: Prompt.Dismiss leaves KDE's dialog up, and closes GNOME Keyring 50's by bringing its whole
+daemon down (seen live, Nov 2026). So whether the keyring is locked is found first, without unlocking it (the
+collection's Locked property, which raises no prompt), and a call that may not unlock it fails at once (Locked, a
+KeyringUnavailable): until Nov 2026 the window's look at what is set up raised a prompt as it opened, and again every
+20 s after one was cancelled. While one prompt waits for its password, the calls after it fail at once (Unlocking):
+never a second."""
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import queue
 import threading
 
@@ -89,6 +102,42 @@ class NotAnswering(KeyringUnavailable):
                          "password. Unlock it, then try again.")
 
 
+class Unlocking(NotAnswering):
+    """The keyring is locked, and its prompt for the password (raised by something the user did) hasn't been answered
+    yet."""
+
+    def __init__(self) -> None:
+        KeyringUnavailable.__init__(self, "Your keyring is locked and asks for its password: unlock it, then try again.")
+
+
+LOCKED_SAID = ("Your keyring is locked, so the keys saved in it can't be read until it is unlocked: it asks for its "
+               "password when a session needs a key, or when you change one here.")
+
+
+class Locked(KeyringUnavailable):
+    """The keyring is locked, and nothing the user did needed it unlocked: it wasn't asked to (no prompt), and nothing
+    was read, stored or removed."""
+
+    def __init__(self) -> None:
+        super().__init__(LOCKED_SAID)
+
+
+# Set while something the user did is being done (users_own): a locked keyring may be asked to unlock then.
+_users_own: contextvars.ContextVar[bool] = contextvars.ContextVar("daprivatecoder_users_own", default=False)
+
+
+@contextlib.contextmanager
+def users_own():
+    """What is done inside is something the user did that needs the keyring (a command, a session's request, a change
+    in the window): a locked keyring is asked to unlock, raising its prompt for the password, once. Outside it (the
+    window's look at what is set up, a session's start), never."""
+    token = _users_own.set(True)
+    try:
+        yield
+    finally:
+        _users_own.reset(token)
+
+
 class _Call:
     """One call of the keyring's, made on its own thread (`_ask`)."""
 
@@ -98,6 +147,7 @@ class _Call:
         self.value = None
         self.error: BaseException | None = None
         self.given_up = False
+        self.unlocking = False              # it found the keyring locked, and asked it to unlock
 
 
 _calls: queue.Queue = queue.Queue()
@@ -131,7 +181,7 @@ def _call(fn):
     call = _Call(fn)
     with _calls_lock:
         if _current is not None and _current.given_up:
-            raise NotAnswering()
+            raise _unanswered(_current)
         if _asker is None or not _asker.is_alive():
             _asker = threading.Thread(target=_ask, daemon=True, name="daprivatecoder-keyring")
             _asker.start()
@@ -140,10 +190,72 @@ def _call(fn):
         with _calls_lock:
             call.given_up = True
         if not call.done.is_set():
-            raise NotAnswering()
+            raise _unanswered(call)
     if call.error is not None:
         raise call.error
     return call.value
+
+
+def _unanswered(call: _Call) -> NotAnswering:
+    return Unlocking() if call.unlocking else NotAnswering()
+
+
+# What the Secret Service collection the keys are kept in was found to be (_state).
+OPEN, LOCKED, NONE, UNKNOWN = "open", "locked", "none", "unknown"
+DEFAULT_COLLECTION = "/org/freedesktop/secrets/aliases/default"
+# keyring's backends that keep secrets in a Secret Service collection (KWallet's: the same wallet, which KDE's ksecretd
+# serves as one)
+_SECRET_SERVICE = ("keyring.backends.SecretService", "keyring.backends.libsecret", "keyring.backends.kwallet")
+
+
+def _collection_of(backend) -> str | None:
+    """The Secret Service collection `backend` keeps secrets in (a chain of backends: the first of them that does), or
+    None for one that keeps none there."""
+    for one in getattr(backend, "backends", None) or [backend]:
+        if type(one).__module__ in _SECRET_SERVICE:
+            return getattr(one, "preferred_collection", None) or DEFAULT_COLLECTION
+    return None
+
+
+def _state(backend) -> str:
+    """Whether the collection `backend` keeps secrets in is OPEN or LOCKED, or NONE when there's none (keyring would
+    make one, asking for a password for it), found without unlocking it: its Locked property, which neither KDE Wallet
+    nor GNOME Keyring raises a prompt for. UNKNOWN for a backend that keeps nothing in the Secret Service, or one that
+    can't be asked: its own call says why."""
+    path = _collection_of(backend)
+    if path is None:
+        return UNKNOWN
+    try:
+        import secretstorage
+        from secretstorage.exceptions import ItemNotFoundException
+    except ImportError:
+        return UNKNOWN
+    try:
+        bus = secretstorage.dbus_init()
+    except Exception:  # noqa: BLE001 - no session bus: the backend's call says so
+        return UNKNOWN
+    try:
+        return LOCKED if secretstorage.Collection(bus, path).is_locked() else OPEN
+    except ItemNotFoundException:
+        return NONE
+    except Exception:  # noqa: BLE001 - not answering: the backend's call says so
+        return UNKNOWN
+    finally:
+        bus.close()
+
+
+def _may_ask(backend, unlock: bool, making: bool = False) -> str:
+    """On the keyring's thread, before a call that would unlock a locked keyring: what its collection was found to be.
+    Raises Locked when it is locked (or, `making` an entry, not there yet: making one asks for a password too) and the
+    call may not unlock it; marks the call as unlocking when it may."""
+    state = _state(backend)
+    if state == LOCKED or (state == NONE and making):
+        if not unlock:
+            raise Locked()
+        with _calls_lock:
+            if _current is not None:
+                _current.unlocking = True
+    return state
 
 
 # whose key, in what is said of it (providers.py)
@@ -172,11 +284,19 @@ def _backend():
 _known: dict[tuple[str, str], str | None] = {}
 
 
+def _read(service: str, user: str, unlock: bool) -> str | None:
+    backend = _backend()
+    if _may_ask(backend, unlock) == NONE:
+        return None                         # nowhere anything is kept yet (none is made to read from)
+    return backend.get_password(service, user)
+
+
 def _get(service: str, user: str) -> str | None:
     if (service, user) in _known:
         return _known[(service, user)]
+    unlock = _users_own.get()               # the caller's, not the keyring thread's
     try:
-        value = _call(lambda: _backend().get_password(service, user))
+        value = _call(lambda: _read(service, user, unlock))
     except KeyringUnavailable:
         raise
     except Exception as e:  # noqa: BLE001 - locked, not running yet (never kept: asked again)
@@ -260,9 +380,16 @@ def _held_to(user: str, provider: str, base_url: str) -> None:
         "otherwise put the address back as it was.")
 
 
+def _write(user: str, value: str, unlock: bool) -> None:
+    backend = _backend()
+    _may_ask(backend, unlock, making=True)
+    backend.set_password(SERVICE, user, value)
+
+
 def _keep(user: str, value: str) -> None:
+    unlock = _users_own.get()
     try:
-        _call(lambda: _backend().set_password(SERVICE, user, value))
+        _call(lambda: _write(user, value, unlock))
     except KeyringUnavailable:
         raise
     except Exception as e:  # noqa: BLE001 - said to the user as it is
@@ -271,8 +398,12 @@ def _keep(user: str, value: str) -> None:
 
 
 def _drop(user: str) -> None:
+    unlock = _users_own.get()
+
     def drop() -> None:
         backend = _backend()
+        if _may_ask(backend, unlock) == NONE:
+            return                          # nowhere anything is kept yet
         try:
             backend.delete_password(SERVICE, user)
         except PasswordDeleteError:
@@ -405,8 +536,9 @@ def keep_address(setting: str, value: str) -> None:
     user = ADDRESS.format(setting)
     if _known.get((SERVICE, user)) == value:
         return                                # it has it already: nothing is written
+    unlock = _users_own.get()
     try:
-        _call(lambda: _backend().set_password(SERVICE, user, value))
+        _call(lambda: _write(user, value, unlock))
     except KeyringUnavailable:
         raise
     except Exception as e:  # noqa: BLE001 - said to the user as it is
@@ -417,8 +549,14 @@ def keep_address(setting: str, value: str) -> None:
 def forget_address(setting: str) -> None:
     """Take the address kept for `setting` out of the keyring, if there is one."""
     user = ADDRESS.format(setting)
+    unlock = _users_own.get()
+
+    def drop() -> None:
+        backend = _backend()
+        if _may_ask(backend, unlock) != NONE:
+            backend.delete_password(SERVICE, user)
     try:
-        _call(lambda: _backend().delete_password(SERVICE, user))
+        _call(drop)
     except PasswordDeleteError:
         pass
     except KeyringUnavailable:

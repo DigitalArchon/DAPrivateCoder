@@ -101,6 +101,135 @@ def test_the_settings_read_and_the_windows_look_go_on_without_a_keyring_that_doe
     assert "didn't answer" in st["key"]["error"] and st["config"] is not None
 
 
+class PromptingKeyring(MemoryKeyring):
+    """keyring's Secret Service backend over a collection that is `locked`: any call then raises the desktop's unlock
+    prompt (`prompts`), which stays up, queued behind the others, after the app has given up on it and quit (KDE
+    Wallet, GNOME Keyring), and waits for its password (`answer`). creds._state, standing in for the Locked property,
+    says what `locked` is (the `prompting` fixture): neither prompts."""
+
+    def __init__(self):
+        super().__init__()
+        self.prompts: list = []
+        self.locked = True
+        self.answer = threading.Event()
+
+    def _unlock(self, what):
+        if self.locked:
+            self.prompts.append(what)
+            self.answer.wait(30)
+            self.locked = False
+
+    def get_password(self, service, username):
+        self._unlock(("get", username))
+        return super().get_password(service, username)
+
+    def set_password(self, service, username, password):
+        self._unlock(("set", username))
+        super().set_password(service, username, password)
+
+
+@pytest.fixture
+def prompting(monkeypatch):
+    monkeypatch.setattr(creds, "ANSWER_SECONDS", 0.3)
+    ring = PromptingKeyring()
+    keyring.set_keyring(ring)
+    monkeypatch.setattr(creds, "_state", lambda b: (creds.LOCKED if b.locked else creds.OPEN) if b is ring
+                        else creds.UNKNOWN)
+    yield ring
+    ring.answer.set()
+    for _ in range(200):
+        if creds._current is None:
+            break
+        time.sleep(0.01)
+
+
+def test_the_windows_look_and_a_sessions_start_raise_no_unlock_prompt(prompting):
+    """The window's look at what is set up read the keys as it opened, and every 20 s: each read of a locked KDE
+    Wallet raised its unlock prompt, which stayed after the app had given up on it, one after another."""
+    from daprivatecoder import launcher, manager
+    prompting.store[(creds.SERVICE, "nanogpt")] = "sk-kept"
+    started = time.monotonic()
+    st = manager.Manager().state()
+    cfg = config.load()
+    assert launcher.searching(cfg, cfg.profile("private")) is not None
+    assert time.monotonic() - started < 1 and prompting.prompts == []
+    assert st["key"]["error"] == creds.LOCKED_SAID and not st["key"]["stored"]
+    for call in (lambda: creds.get_key("nanogpt"), lambda: creds.set_key("sk-new"), lambda: creds.delete_key()):
+        with pytest.raises(creds.Locked):
+            call()
+    assert prompting.prompts == []
+
+
+def test_what_the_user_does_asks_for_the_password_once(prompting):
+    """A command typed in a terminal, a session's request, a change in the window: users_own."""
+    prompting.store[(creds.SERVICE, "nanogpt")] = "sk-kept"
+    with creds.users_own():
+        with pytest.raises(creds.Unlocking, match="locked and asks for its password"):
+            creds.get_key("nanogpt")
+        started = time.monotonic()
+        for call in (lambda: creds.get_key("nanogpt"), lambda: creds.set_key("sk-new")):
+            with pytest.raises(creds.Unlocking):
+                call()
+        assert time.monotonic() - started < 0.2 and prompting.prompts == [("get", "nanogpt")], "never a second"
+    prompting.answer.set()                              # its password given
+    for _ in range(200):
+        if creds._current is None:
+            break
+        time.sleep(0.01)
+    assert creds.get_key("nanogpt") == "sk-kept"
+
+
+async def test_the_windows_changes_may_unlock_and_its_look_may_not(prompting, tmp_path):
+    """The window's server marks what the user did (creds.users_own), never its own look every 20 s."""
+    from starlette.testclient import TestClient
+
+    from daprivatecoder import manager, server
+    app = server.create_app("t0ken", manager.Manager())
+    with TestClient(app) as client:
+        st = client.get("/api/state", headers={"x-token": "t0ken"}).json()
+        assert st["key"]["error"] == creds.LOCKED_SAID and prompting.prompts == []
+        said = client.post("/api/key", headers={"x-token": "t0ken"}, json={"key": "sk-new-key-0001"}).json()
+    assert "asks for its password" in said["error"] and len(prompting.prompts) == 1, "one, raised by the change"
+
+
+def test_whether_it_is_locked_is_asked_without_unlocking_it(monkeypatch):
+    import secretstorage
+    from keyring.backends import SecretService
+    from secretstorage.exceptions import ItemNotFoundException
+
+    asked = []
+
+    class Bus:
+        def close(self):
+            asked.append("closed")
+
+    class Collection:
+        locked = True
+
+        def __init__(self, bus, path):
+            asked.append(path)
+            if path == "/gone":
+                raise ItemNotFoundException("No such object")
+
+        def is_locked(self):
+            return Collection.locked
+
+        def unlock(self):
+            raise AssertionError("never asked to unlock")
+
+    monkeypatch.setattr(secretstorage, "dbus_init", Bus)
+    monkeypatch.setattr(secretstorage, "Collection", Collection)
+    backend = SecretService.Keyring()
+    assert creds._state(backend) == creds.LOCKED
+    assert asked == [creds.DEFAULT_COLLECTION, "closed"]
+    Collection.locked = False
+    assert creds._state(backend) == creds.OPEN
+    backend.preferred_collection = "/gone"
+    assert creds._state(backend) == creds.NONE
+    asked.clear()
+    assert creds._state(MemoryKeyring()) == creds.UNKNOWN and asked == []
+
+
 # ---------------------------------------------------------------------- a folder on a share that has gone
 
 GONE = "gone-share"

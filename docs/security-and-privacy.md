@@ -260,7 +260,10 @@ as usual (plain `claude`, or a folder not chosen for DA Private Coder) is Anthro
   Once read, a key is kept in memory while that part of the app runs, so that a keyring that locks
   itself again doesn't stop a session. A keyring that hasn't answered in two seconds (locked, its
   password prompt shown to no one) is taken as locked: nothing waits on it, what needs a key says
-  so, and once you unlock it, it is asked again. A key goes only to its own provider, with your requests:
+  so, and once you unlock it, it is asked again. Whether it is locked is found without unlocking it,
+  and it is asked for its password only for something you did (a session's request, a command, a
+  change in the window), one prompt at a time: a prompt stays on the screen until it is answered,
+  after the app has gone too, so the window's own look at what is set up never raises one. A key goes only to its own provider, with your requests:
   the session's proxy adds it on the way out, and Claude Code never has it. And only to the address
   it was stored for: beside each key the keyring keeps the scheme, host and port it was stored for,
   and an address edited since to another (NanoGPT's `base_url` changed in the settings file, a

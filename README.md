@@ -137,8 +137,10 @@ so nothing was sent", and a reply already under way stops where it is; opened ag
 where it was. **Quit** ends it at once, whatever it is still waiting on.
 
 Nothing in it waits for good: a keyring that hasn't answered in two seconds (locked, its password
-prompt unseen) is taken as locked, and asked again once you unlock it; a folder on a network share
-that hasn't answered in ten seconds is said to be gone, holding up nothing else; and each check in
+prompt unseen) is taken as locked, and asked again once you unlock it. A locked keyring is asked for
+its password only when you do something that needs a key (a session's request, a command, a change
+in the window), one prompt at a time, never by the window's own look at what is set up; a folder on
+a network share that hasn't answered in ten seconds is said to be gone, holding up nothing else; and each check in
 **Enclave checks** has a **Stop**. `claude-private` in a terminal doesn't
 start at all while it's closed, and the editor's Claude Code in a folder chosen for it says so in the
 conversation. Nothing reaches NanoGPT without it open.

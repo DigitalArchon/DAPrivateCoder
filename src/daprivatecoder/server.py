@@ -9,6 +9,7 @@ page exchanges once for the token (POST /api/launch), as DA Vibe Manager's windo
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import os
 import secrets
@@ -123,7 +124,10 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
             if not isinstance(body, dict):
                 return JSONResponse({"error": "That wasn't a JSON object."}, status_code=400, headers=HEADERS)
             try:
-                result = await handler(request, body)
+                # what the user did in the window may ask a locked keyring for its password (creds.users_own): never
+                # the page's own look at what is set up, every 20 s
+                with contextlib.nullcontext() if handler is state else creds.users_own():
+                    result = await handler(request, body)
             except (UserError, ConfigError, EditorError, creds.KeyringUnavailable) as e:
                 return JSONResponse({"error": scrubbed(str(e))}, status_code=400, headers=HEADERS)
             except Exception as e:  # noqa: BLE001 - the window says it, rather than nothing happening

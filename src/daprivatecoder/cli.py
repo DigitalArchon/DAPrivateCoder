@@ -615,7 +615,10 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     from . import creds, editor, folders, leaving
     try:
-        code = args.func(args) or 0
+        # a command typed in a terminal, and a session's proxy and web search: the user's own doing, so a locked
+        # keyring is asked for its password (creds.users_own), once
+        with creds.users_own():
+            code = args.func(args) or 0
     # the folders' file that can't be read, and a port taken (serve), were tracebacks (until Nov 2026)
     except (ConfigError, CliError, creds.KeyringUnavailable, editor.EditorError, folders.FoldersError, OSError) as e:
         code = _fail("daprivatecoder", e)
