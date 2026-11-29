@@ -333,8 +333,9 @@ async def test_models_and_the_enclave_from_nanogpts_public_lists(window, monkeyp
             summary = "inference.tinfoil.sh runs tinfoilsh/confidential-model-router v0.0.170 (latest release)"
 
     class Enclave:
-        def __init__(self, relay):
+        def __init__(self, relay, verifier=None):
             assert relay == "https://nano-gpt.com/api/v1/private/tinfoil"
+            assert verifier is not None                 # its attestation given a limit (proxy.attesting_within)
 
         async def current(self):
             return Verified

@@ -35,6 +35,11 @@ MODELS_FOR = 10 * 60                        # the list of private models is read
 SHOWN = 40                                  # requests shown in Usage
 # a change waits this long at most for the one before it (_writes): nothing that can wait longer is done under it
 WRITE_WAIT_SECONDS = 15
+# a check in Enclave checks is given this long in all, as a session's attestation of a TEE model is (llm/tee.py's
+# ATTEMPT_SECONDS and one request's TIMEOUT_SECONDS), and can be stopped meanwhile (stop_checks)
+CHECK_SECONDS = 210
+# a list of models, or of a model's hosts, is given this long in all
+LIST_SECONDS = 60
 
 
 class UserError(Exception):
@@ -140,6 +145,7 @@ class Manager:
         self.tray = False            # whether closing the window keeps DA Private Coder open, in the tray (app.py)
         self._models: dict[tuple, tuple[float, list[dict]]] = {}
         self._writing = threading.RLock()          # _writes: one change of a file at a time
+        self._stops: set[asyncio.Event] = set()    # each check under way's Stop (stop_checks)
         self.log = usagelog.UsageLog(config.state_dir() / "requests.log", "window")
 
     # ------------------------------------------------------------------ what there is
@@ -628,8 +634,16 @@ class Manager:
     async def models(self, profile: str = "private", fresh: bool = False) -> list[dict]:
         """The models a profile can choose, with what they can do and cost: for a private one NanoGPT's
         Private Mode models now, for a TEE one its TEE models, for a standard one its provider's that take
-        tool calls (public lists: no key is sent, but to a provider of your own that asks for one)."""
-        cfg = config.load()
+        tool calls (public lists: no key is sent, but to a provider of your own that asks for one). The settings
+        are read off the server's loop (they ask the keyring), and the whole list is given LIST_SECONDS."""
+        cfg = await in_thread(config.load)
+        try:
+            return await asyncio.wait_for(self._list_models(cfg, profile, fresh), LIST_SECONDS)
+        except TimeoutError:
+            raise UserError(f"The list of models didn't come within {LIST_SECONDS} seconds, so it was given up: try "
+                            "again later.") from None
+
+    async def _list_models(self, cfg, profile: str, fresh: bool) -> list[dict]:
         p = cfg.profile(profile)
         url = cfg.provider_url(p)
         cache = (p.kind, p.provider, url)
@@ -640,6 +654,7 @@ class Manager:
         if p.kind != "standard" and not service and not offers_private_mode(cfg.base_url):
             raise UserError(f"{shown(cfg.base_url)} isn't NanoGPT, so it has no Private Mode or TEE models.")
         caps: dict | None
+        whole = True                    # kept for MODELS_FOR only when what each model can do and costs was read too
         if service:
             # Tinfoil's or Chutes' public list (no key is sent): every model at Tinfoil's address is sealed to its
             # attested router, a -TEE one at Chutes' to an attested instance; a profile lists those of its kind
@@ -650,8 +665,8 @@ class Manager:
             ids = await list_private_models(cfg.base_url)
             try:
                 caps = await capabilities.fetch_nanogpt(cfg.base_url)
-            except Exception:  # noqa: BLE001 - listed without what they can do
-                caps = {}
+            except Exception:  # noqa: BLE001 - listed without what they can do, and asked again next time
+                caps, whole = {}, False
         elif p.kind == "tee":
             caps = await capabilities.fetch_nanogpt(cfg.base_url)
             ids = sorted(m for m in caps if is_tee(m))
@@ -678,7 +693,9 @@ class Manager:
                         "context": c.get("context"), "included": bool(c.get("included")) and p.provider == "nanogpt",
                         "routable": routes.routable(p.provider, m),
                         "price": {k: round(price[k] * markup, 4) for k in ("input", "cache_read", "output")} if price else None})
-        self._models[cache] = (time.monotonic(), out)
+        if whole:
+            # a list without prices or what each can see stayed so for ten minutes (until Nov 2026)
+            self._models[cache] = (time.monotonic(), out)
         return out
 
     @staticmethod
@@ -733,21 +750,53 @@ class Manager:
         return sorted(m["id"] for m in data or [] if isinstance(m, dict) and isinstance(m.get("id"), str))
 
     async def hosts(self, profile: str, model: str) -> dict:
-        """The hosts the profile's provider lists for `model`, for a route of the user's choosing."""
-        cfg = config.load()
+        """The hosts the profile's provider lists for `model`, for a route of the user's choosing (given LIST_SECONDS
+        in all)."""
+        cfg = await in_thread(config.load)
         p = cfg.profile(profile)
         if not routes.routable(p.provider, model):
             raise UserError(f"{model} can't be given a route here.")
         try:
-            return await routes.fetch_hosts(p.provider, cfg.provider_url(p), model)
+            return await asyncio.wait_for(routes.fetch_hosts(p.provider, cfg.provider_url(p), model), LIST_SECONDS)
+        except TimeoutError:
+            raise UserError(f"The list of hosts for {model} didn't come within {LIST_SECONDS} seconds, so it was given "
+                            "up: try again later.") from None
         except Exception as e:  # noqa: BLE001 - said as it is
             raise UserError(f"The list of hosts for {model} couldn't be read: {e}") from None
 
     async def check(self, model: str = "", service: str = "") -> dict:
         """Attest the private enclave now (or with `model`, a TEE model's; with `service` "tinfoil", Tinfoil's router,
         reached directly; with "chutes" and `model`, Chutes' instances of that -TEE model, as far as is shown without
-        the key), as a session does before it sends anything."""
-        cfg = config.load()
+        the key), as a session does before it sends anything. Given CHECK_SECONDS in all, and stopped by stop_checks
+        (the window's Stop): what it waits on is let go of then, and nothing it finds later is logged or shown. Until
+        Nov 2026 a check had no limit of its own, nor a Stop, and every Check button waited on it."""
+        cfg = await in_thread(config.load)
+        stop = asyncio.Event()
+        self._stops.add(stop)
+        work = asyncio.ensure_future(self._check(cfg, model, service))
+        stopped = asyncio.ensure_future(stop.wait())
+        finished = False
+        try:
+            await asyncio.wait({work, stopped}, timeout=CHECK_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            self._stops.discard(stop)
+            stopped.cancel()
+            finished = work.done()
+            if not finished:
+                work.cancel()               # what it waits on is let go of: a thread ends on its own, its result unread
+        if finished:
+            return work.result()
+        if stop.is_set():
+            raise UserError("The check was stopped: nothing it finds is kept.")
+        raise UserError(f"The check wasn't done within {CHECK_SECONDS / 60:g} minutes, so it was given up and nothing it "
+                        "finds is kept: try again later.")
+
+    def stop_checks(self) -> None:
+        """Stop each check under way (the window's Stop)."""
+        for stop in list(self._stops):
+            stop.set()
+
+    async def _check(self, cfg, model: str, service: str) -> dict:
         if service == "tinfoil":
             return await self.check_tinfoil()
         if service == "chutes":
@@ -756,8 +805,10 @@ class Manager:
             return await self.check_tee(cfg, model)
         if not offers_private_mode(cfg.base_url):
             raise UserError(f"{shown(cfg.base_url)} isn't NanoGPT, so it has no Private Mode.")
+        from .proxy import attesting_within
         try:
-            att = (await Enclave(relay_url(cfg.base_url)).current()).attestation
+            # given a limit of its own, as a session's is (proxy.attesting_within)
+            att = (await Enclave(relay_url(cfg.base_url), verifier=attesting_within()).current()).attestation
         except Exception as e:  # noqa: BLE001 - said as it is
             self.log.write("attested", error=str(e)[:300])
             raise UserError(f"The enclave couldn't be verified: {e}") from None
@@ -789,14 +840,19 @@ class Manager:
         from .proxy import ATTESTED
         if not is_tee_id(model):
             raise UserError(f"{model} isn't one of Chutes' end-to-end encrypted models (…-TEE).")
-        client = ChutesE2EEClient(CHUTES_BASE_URL, None)
+        def attest():
+            # its client closed by the thread that uses it, once it is done: a check stopped or given up lets go of
+            # the thread, which closes it when it ends
+            client = ChutesE2EEClient(CHUTES_BASE_URL, None)
+            try:
+                return client.attest_public(model)
+            finally:
+                client.close()
         try:
-            att = await in_thread(client.attest_public, model)
+            att = await in_thread(attest)
         except Exception as e:  # noqa: BLE001 - said as it is
             self.log.write("attested_tee", model=model, service="chutes", error=str(e)[:300])
             raise UserError(f"Chutes' instances of {model} couldn't be checked: {e}") from None
-        finally:
-            client.close()
         found = att.to_dict()
         self.log.write("attested_tee", model=model, service="chutes", **{k: found.get(k) for k in ATTESTED})
         return next(a for a in self.tee_attestations() if a["model"] == model)

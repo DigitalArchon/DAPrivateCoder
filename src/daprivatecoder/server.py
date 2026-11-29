@@ -210,6 +210,9 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
         return await in_thread(manager.state)
 
     async def check(request, body):
+        if body.get("stop") is True:
+            manager.stop_checks()           # the window's Stop: the check under way ends, and keeps nothing
+            return {"ok": True}
         return {"attestation": await manager.check(str(body.get("model") or ""), str(body.get("service") or ""))}
 
     async def open_folder(request, body):

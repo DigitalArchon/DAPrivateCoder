@@ -294,13 +294,16 @@ def _check(args) -> int:
         for m in bad:
             print(f"Profile [{profile.name}] uses {m}, which NanoGPT no longer offers: change it in {cfg.path}")
         print("Attesting the enclave...")
-        att = (await Enclave(relay_url(cfg.base_url)).current()).attestation
+        from .proxy import attesting_within             # given a limit in all, as a session's is
+        att = (await Enclave(relay_url(cfg.base_url), verifier=attesting_within()).current()).attestation
         print(f"Verified: {att.summary}\n  key fingerprint (sha256) {att.hpke_key_sha256}")
         return 1 if bad else 0
 
     async def tee() -> int:
         from . import creds
+        from .llm.tee import ATTEMPT_SECONDS, TIMEOUT_SECONDS
         from .proxy import attest_tee, attested_as, what_attested
+        TEE_SECONDS = ATTEMPT_SECONDS + TIMEOUT_SECONDS
         caps = await capabilities.fetch_nanogpt(cfg.base_url)
         print("NanoGPT TEE models now (prices per million tokens, input / cached input / output). Not end-to-end "
               "encrypted: NanoGPT's gateway reads what is sent to them.")
@@ -313,7 +316,12 @@ def _check(args) -> int:
         for m in dict.fromkeys(x for x in (*profile.models, profile.vision_model) if is_tee(x)):
             print(f"Attesting {m}...")
             try:
-                att = await asyncio.to_thread(attest_tee, cfg.base_url, key, m)
+                # given a limit in all, as a session's is (proxy.Proxy._attest_tee): its thread is left to end then
+                att = await asyncio.wait_for(asyncio.to_thread(attest_tee, cfg.base_url, key, m), TEE_SECONDS)
+            except TimeoutError:
+                print(f"  NOT verified: the attestation wasn't done within {TEE_SECONDS / 60:g} minutes, and was given up")
+                failed += 1
+                continue
             except Exception as e:  # noqa: BLE001 - said as it is
                 print(f"  NOT verified: {e}")
                 failed += 1

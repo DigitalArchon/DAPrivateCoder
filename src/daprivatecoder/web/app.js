@@ -42,7 +42,7 @@ const $ = (sel) => document.querySelector(sel);
 // whether its hosts below FP8 are left out), what is typed and not yet saved (drafts: a key, an address),
 // the actions under way (busy: not sent twice), what is being checked
 const S = { state: null, folder: "", tab: "", models: {}, modelsError: {}, hosts: {}, routeHost: {}, routeFp8: {},
-  customUrl: "", setupOwn: "", replacing: "", checking: "", drafts: {}, busy: {}, asked: 0, shown: 0,
+  customUrl: "", setupOwn: "", replacing: "", checking: "", stopping: false, drafts: {}, busy: {}, asked: 0, shown: 0,
   setupFirst: null, usageOpen: false, verifyOpen: null, modelsAsked: 0, modelsLoading: {} };
 // what the editor's switch runs when it runs each folder as chosen (editor.PER_FOLDER)
 const PER_FOLDER = ":folders";
@@ -1022,19 +1022,35 @@ function sealedInUse(st) {
   return kinds.some((k) => k === "private" || k === "tee");
 }
 
+// the check under way stopped (manager.stop_checks): what it waits on is let go of, and nothing it finds is kept. Until
+// Nov 2026 a check had no Stop, and every Check button waited on it
+function stopCheck() {
+  S.stopping = true;
+  render();
+  return guarded(() => api("POST", "/api/check", { stop: true }));
+}
+// beside the spinner of the check under way
+function stopButton() {
+  return h("button", { disabled: S.stopping, onclick: stopCheck, title: "Stop this check: nothing it finds is kept" },
+    S.stopping ? "Stopping…" : "Stop");
+}
+
 function verifySection(st) {
   const a = st.attestation;
   const tee = st.config && st.config.profiles.tee;
   // `service`: "tinfoil" (Tinfoil's router, reached directly) or "chutes" (with `model`, its instances, without the key)
   const run = (model, service = "") => guarded(async () => {
-    S.checking = model || service || "private"; render();
+    S.checking = model || service || "private"; S.stopping = false; render();
     try {
       const { attestation } = await api("POST", "/api/check", { ...(model ? { model } : {}), ...(service ? { service } : {}) });
       const n = ++S.asked;
       take(n, await api("GET", "/api/state"));
       toast(model ? `${model}: ${attestedAs(attestation)}.` : service === "tinfoil" ? "Tinfoil's router is verified."
         : "The enclave is verified.", "ok", 4000);
-    } finally { S.checking = ""; render(); }
+    } catch (e) {
+      if (!S.stopping) throw e;
+      toast("The check was stopped: nothing it finds is kept.", "info", 4000);      // asked for: not a failure
+    } finally { S.checking = ""; S.stopping = false; render(); }
   });
   const ta = st.tinfoil_attestation;
   const tinfoil = serviceOf(st, "private") === "tinfoil" || ta ? [h("div", { class: "small muted spaced" }, "Tinfoil (preliminary)"),
@@ -1044,11 +1060,11 @@ function verifySection(st) {
       ta.key_sha256 ? h("div", { class: "fingerprint" }, `Router key fingerprint (SHA-256): ${ta.key_sha256}`) : null)
       : h("p", { class: "lead" }, "Not checked yet. A session on Tinfoil checks it before sending anything. You can also check it now (free, no key)."),
     h("div", { class: "row" }, h("button", { disabled: Boolean(S.checking), onclick: () => run("", "tinfoil") },
-      S.checking === "tinfoil" ? "Checking…" : "Check Tinfoil now"), S.checking === "tinfoil" ? h("span", { class: "spinner" }) : null)] : [];
+      S.checking === "tinfoil" ? "Checking…" : "Check Tinfoil now"), S.checking === "tinfoil" ? [h("span", { class: "spinner" }), stopButton()] : null)] : [];
   // a TEE profile on Chutes: what its model's instances show without the key (a session checks each one's key too)
   const chutes = serviceOf(st, "tee") === "chutes" && tee ? h("div", { class: "row" }, h("button", { disabled: Boolean(S.checking),
     onclick: () => run(tee.model, "chutes"), title: "Chutes' public evidence for a nonce of ours, checked here: no key is sent" },
-    S.checking === tee.model ? "Checking…" : `Check ${tee.model}`), S.checking === tee.model ? h("span", { class: "spinner" }) : null) : null;
+    S.checking === tee.model ? "Checking…" : `Check ${tee.model}`), S.checking === tee.model ? [h("span", { class: "spinner" }), stopButton()] : null) : null;
   // each TEE model's last attestation: what was attested ("TEE gateway attested": RedPill's gateway, not the
   // machine that runs the model), then what that leaves to someone's word, then what was found
   const teeRows = (st.tee_attestations || []).slice(0, 4).map((t) => h("div", { class: "attest" },
@@ -1071,13 +1087,13 @@ function verifySection(st) {
       a.key_sha256 ? h("div", { class: "fingerprint" }, `Enclave key fingerprint (SHA-256): ${a.key_sha256}`) : null)
       : h("p", { class: "lead" }, "Not checked yet. Every session checks it before sending anything. You can also check it now (free)."),
     h("div", { class: "row" }, h("button", { disabled: Boolean(S.checking), onclick: () => run("") },
-      S.checking === "private" ? "Checking…" : "Check now"), S.checking === "private" ? h("span", { class: "spinner" }) : null),
+      S.checking === "private" ? "Checking…" : "Check now"), S.checking === "private" ? [h("span", { class: "spinner" }), stopButton()] : null),
     ...tinfoil,
     h("div", { class: "small muted spaced" }, "TEE models"),
     teeRows.length ? teeRows : h("p", { class: "lead" }, "None checked yet. A TEE session checks each model's enclave before sending it anything, and every 15 minutes after that. You can also check one now (this needs your NanoGPT key)."),
     tee && /^tee\//i.test(tee.model) ? h("div", { class: "row" }, h("button", { disabled: Boolean(S.checking) || !st.key.stored, onclick: () => run(tee.model),
       title: st.key.stored ? "" : "NanoGPT only shows a TEE model's attestation to someone with an API key" },
-      S.checking === tee.model ? "Checking…" : `Check ${tee.model}`), S.checking === tee.model ? h("span", { class: "spinner" }) : null) : null,
+      S.checking === tee.model ? "Checking…" : `Check ${tee.model}`), S.checking === tee.model ? [h("span", { class: "spinner" }), stopButton()] : null) : null,
     chutes,
     // Name the provider behind each TEE reply (config.py tee_name_upstreams): off by default, and what it does said
     // beside it (SealedLore's, the author's, Nov 11 2026): the one request that goes to RedPill directly, not through

@@ -587,3 +587,183 @@ def test_the_tray_is_made_on_the_gtk_main_thread(monkeypatch):
     handed[0]()                                      # the GTK main loop runs it
     assert made == [threading.current_thread().name] and told == [1] and desktop.has_tray
     assert "desktop.make_tray(" in inspect.getsource(app.main) and "tray_mod.Tray(" not in inspect.getsource(app.main)
+
+
+# ---------------------------------------------------------------------- the window's lists and checks
+
+async def ticking_while(work) -> tuple[object, int]:
+    """(what `work` gave, how often a task ticked meanwhile, every 20 ms): the server's loop stays free, or not."""
+    import asyncio
+    ticks = 0
+
+    async def tick():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.02)
+            ticks += 1
+    ticker = asyncio.create_task(tick())
+    try:
+        out = await work
+    except Exception as e:  # noqa: BLE001 - handed back
+        out = e
+    ticker.cancel()
+    return out, ticks
+
+
+def fake_lists(monkeypatch, caps_fail: list | None = None):
+    from daprivatecoder import manager
+    from daprivatecoder.llm import capabilities
+
+    async def listed(base_url, http=None):
+        return ["private/glm-5-3", "private/kimi-k3-1-pro"]
+
+    async def caps(base_url, http=None):
+        if caps_fail:
+            raise caps_fail.pop()
+        return capabilities.parse([{"id": "TEE/kimi-k3.1-pro", "capabilities": {"vision": True, "tool_calling": True},
+                                    "pricing": {"prompt": 4, "completion": 20, "currency": "USD",
+                                                "unit": "per_million_tokens"}}])
+    monkeypatch.setattr(manager, "list_private_models", listed)
+    monkeypatch.setattr(manager.capabilities, "fetch_nanogpt", caps)
+
+
+async def test_the_windows_list_of_models_and_its_check_read_the_settings_off_its_loop(monkeypatch):
+    """Manager.models, hosts and check read the settings (which ask the keyring) on the window's server's loop: a
+    keyring that didn't answer stopped every request the window made meanwhile (until Nov 2026)."""
+    from daprivatecoder import manager
+
+    class Enclave:
+        def __init__(self, relay, verifier=None):
+            pass
+
+        async def current(self):
+            raise OSError("not reached in this test")
+    fake_lists(monkeypatch)
+    monkeypatch.setattr(manager, "Enclave", Enclave)
+    m = manager.Manager()
+    monkeypatch.setattr(creds, "ANSWER_SECONDS", 0.5)
+    for work, said in ((lambda: m.models("private"), list), (lambda: m.hosts("private", "private/glm-5-3"),
+                       manager.UserError), (lambda: m.check(), manager.UserError)):
+        ring = StuckKeyring()                     # a keyring that doesn't answer, afresh for each
+        keyring.set_keyring(ring)
+        try:
+            out, ticks = await ticking_while(work())
+            assert isinstance(out, said) and ticks >= 10, (out, ticks)
+        finally:
+            ring.answer.set()
+            for _ in range(200):
+                if creds._current is None:
+                    break
+                time.sleep(0.01)
+
+
+async def test_a_list_of_models_read_without_what_they_can_do_isnt_kept(monkeypatch):
+    """NanoGPT's list of what each model can do and costs couldn't be read once, and the window showed them without
+    prices or vision for ten minutes (until Nov 2026)."""
+    from daprivatecoder import manager
+    fake_lists(monkeypatch, caps_fail=[OSError("unreachable")])
+    m = manager.Manager()
+    first = {x["id"]: x for x in await m.models("private")}
+    assert first["private/kimi-k3-1-pro"]["vision"] is None
+    again = {x["id"]: x for x in await m.models("private")}
+    assert again["private/kimi-k3-1-pro"]["vision"] is True and again["private/kimi-k3-1-pro"]["price"]
+
+
+async def test_a_check_in_the_window_stops_when_asked_and_keeps_nothing(monkeypatch):
+    """Check now disabled every Check button until it was done, with no limit and no Stop (until Nov 2026)."""
+    import asyncio
+
+    import httpx
+
+    from daprivatecoder import manager, usagelog
+    from daprivatecoder.server import create_app
+    stuck = threading.Event()
+
+    class Enclave:
+        def __init__(self, relay, verifier=None):
+            pass
+
+        async def current(self):
+            await asyncio.to_thread(stuck.wait, 30)       # an attestation that never ends
+            raise AssertionError("never let go of")
+    monkeypatch.setattr(manager, "Enclave", Enclave)
+    app = create_app("t" * 40, manager.Manager())
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
+            checking = asyncio.create_task(c.post("/api/check", headers={"X-Token": "t" * 40}, json={}))
+            await asyncio.sleep(0.2)
+            assert not checking.done()
+            started = time.monotonic()
+            assert (await c.post("/api/check", headers={"X-Token": "t" * 40}, json={"stop": True})).json() == {"ok": True}
+            answer = await asyncio.wait_for(checking, 2)
+            assert time.monotonic() - started < 1
+        assert answer.status_code == 400 and answer.json()["error"] == "The check was stopped: nothing it finds is kept."
+        assert not [r for r in usagelog.read(config.state_dir() / "requests.log") if r.get("kind") == "attested"]
+    finally:
+        stuck.set()
+
+
+async def test_a_tee_models_check_in_the_window_is_given_a_limit_in_all(monkeypatch):
+    """The window's TEE and Chutes checks had no limit of their own (a session's proxy had one): one whose services
+    answered a byte at a time kept Check waiting for good (until Nov 2026)."""
+    from daprivatecoder import manager, proxy
+    creds.set_key("sk-nano", "nanogpt", "https://nano-gpt.com/api/v1")
+    stuck = threading.Event()
+    monkeypatch.setattr(proxy, "attest_tee", lambda base_url, key, model: stuck.wait(30) and {})
+    monkeypatch.setattr(manager, "CHECK_SECONDS", 0.3)
+    started = time.monotonic()
+    try:
+        with pytest.raises(manager.UserError, match="wasn't done within 0.005 minutes"):
+            await manager.Manager().check("TEE/glm-5.3")
+        assert time.monotonic() - started < 1.5
+    finally:
+        stuck.set()
+
+
+async def test_a_private_mode_attestation_is_given_a_limit_in_all_and_lets_go_of_its_lock(monkeypatch):
+    """NanoGPT Private Mode's attestation (the shared Enclave, llm/private_mode.py) had no limit in all: every private
+    request of a session, and the window's Check, waited for good on its lock behind one that never ended (until Nov
+    2026). The proxy, the window and the check command give it one of their own."""
+    import asyncio
+
+    from daprivatecoder import proxy
+    from daprivatecoder.llm import private_mode
+    from test_proxy import PRIVATE
+    stuck = threading.Event()
+    monkeypatch.setattr(private_mode, "tinfoil_verify", lambda relay, secret, **kw: stuck.wait(30))
+    monkeypatch.setattr(proxy, "ENCLAVE_SECONDS", 0.3)
+    p = proxy.Proxy(PRIVATE, "https://nano-gpt.com/api/v1", "t" * 40, key=lambda: "sk-nano")
+    try:
+        started = time.monotonic()
+        results = await asyncio.gather(p.enclave.current(), p.enclave.current(), return_exceptions=True)
+        assert time.monotonic() - started < 1.5               # the second wasn't held behind the first for good
+        assert all(isinstance(r, private_mode.PrivateModeError) and "wasn't attested within 0.3 seconds" in str(r)
+                   for r in results), results
+    finally:
+        stuck.set()
+
+
+def test_the_windows_check_has_a_stop():
+    """Beside the spinner of each check under way: Stop asks the server to end it (manager.stop_checks), and a check
+    stopped is said as that, not as a failure."""
+    import json
+    import shutil
+    import subprocess
+
+    import test_web
+    if shutil.which("node") is None:
+        pytest.skip("no node here to run the window's script")
+    code = test_web.script("stopCheck") + """
+const S = { stopping: false };
+const posted = [];
+let drawn = 0;
+function render() { drawn += 1; }
+async function guarded(fn) { return fn(); }
+async function api(method, path, body) { posted.push([method, path, body]); return { ok: true }; }
+stopCheck().then(() => console.log(JSON.stringify({ stopping: S.stopping, posted, drawn })));
+"""
+    done = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {"stopping": True, "posted": [["POST", "/api/check", {"stop": True}]], "drawn": 1}
+    section = test_web.script("verifySection")
+    assert section.count('[h("span", { class: "spinner" }), stopButton()]') == 4 and "if (!S.stopping) throw e;" in section

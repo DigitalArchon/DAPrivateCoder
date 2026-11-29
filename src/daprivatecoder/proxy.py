@@ -86,6 +86,10 @@ CAPS_SECONDS = 20
 CAPS_RETRY_SECONDS = 30
 # the proxy's server is given this long to start
 START_SECONDS = 30
+# NanoGPT Private Mode's attestation is given this long in all, as Tinfoil's router's and a TEE model's are: the shared
+# Enclave (llm/private_mode.py) waits on its verifier with no limit of its own, holding the lock every private request
+# waits on (attesting_within)
+ENCLAVE_SECONDS = 180.0
 
 
 def handed_back(messages: list[dict]) -> bool:
@@ -399,6 +403,44 @@ ANTHROPIC_ENDPOINTS = tuple(p.id for p in PROVIDERS.values() if p.claude)
 NAMES = {p.id: p.name for p in PROVIDERS.values()}
 
 
+def _seconds_said(seconds: float) -> str:
+    return f"{seconds / 60:g} minutes" if seconds >= 60 else f"{seconds:g} seconds"
+
+
+def attesting_within(seconds: float | None = None):
+    """A verifier for llm/private_mode.py's Enclave: its tinfoil_verify on a thread of its own, given `seconds`
+    (ENCLAVE_SECONDS when not said): what it returns or raises, or once the time is up a refusal, the thread left to
+    finish on its own and nothing it brings used. The Enclave's lock, which every private request and the window's
+    Check wait on, is let go of then: an attestation whose fetches never ended (Sigstore's or AMD's service answering a
+    byte at a time) held them all for good (until Nov 2026; the shared copy is to have a limit of its own)."""
+    import threading
+
+    from .llm import private_mode
+
+    def verify(relay: str, cache_secret: str):
+        limit = ENCLAVE_SECONDS if seconds is None else seconds
+        done = threading.Event()
+        result: list = []
+        failure: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                result.append(private_mode.tinfoil_verify(relay, cache_secret))
+            except BaseException as e:  # noqa: BLE001 - handed back to the caller
+                failure.append(e)
+            finally:
+                done.set()
+        threading.Thread(target=run, name="private-mode-attest", daemon=True).start()
+        if not done.wait(limit):
+            raise private_mode.PrivateModeError(
+                f"the private model's enclave wasn't attested within {_seconds_said(limit)}, and was given up; nothing "
+                "was sent (this may pass if tried again)")
+        if failure:
+            raise failure[0]
+        return result[0]
+    return verify
+
+
 def attest_tee(base_url: str, key: str, model: str) -> dict:
     """A TEE model's enclave, attested now (llm/tee.py; blocking, so run in a thread): raises when it
     doesn't hold."""
@@ -611,7 +653,7 @@ class Proxy:
         self._caps_failed: dict[str, float] = {}       # provider -> when its list last couldn't be read
         self._caps_lock = asyncio.Lock()
         # one enclave a session: its attestation, and the prompt cache's secret (llm/private_mode.py)
-        self.enclave = Enclave(relay_url(self.base_url), on_attested=self._attested) \
+        self.enclave = Enclave(relay_url(self.base_url), verifier=attesting_within(), on_attested=self._attested) \
             if offers_private_mode(self.base_url) else None
         self._describers: dict[str, ImageDescriber] = {}
         self._efforts: dict[str, tuple[str, ...]] = {}      # model -> the efforts its refusal said it takes
