@@ -62,10 +62,13 @@ def save(f: Folders) -> None:
     config.write_private(p, json.dumps({"folders": dict(sorted(f.folders.items())), "other": f.other}, indent=2) + "\n")
 
 
-def choice(f: Folders, cwd: str) -> tuple[str, str]:
+def choice(f: Folders, cwd: str, resolved: bool = False) -> tuple[str, str]:
     """(the profile a session started in `cwd` runs on, "" for Claude as usual; the chosen folder that
-    says so, "" for `other`)."""
-    here = norm(cwd)
+    says so, "" for `other`). `resolved`: `cwd` is a real path already (os.getcwd()'s, which has no link in
+    it), so it isn't looked up on its disk again: the window's look at the sessions running, every 20 s, and
+    each session's proxy before each request, waited there on a session's folder on a share that had gone
+    (until Nov 2026)."""
+    here = os.path.normpath(cwd) if resolved else norm(cwd)
     best = ""
     for folder in f.folders:
         if (here == folder or here.startswith(folder.rstrip(os.sep) + os.sep)) and len(folder) > len(best):
@@ -73,12 +76,14 @@ def choice(f: Folders, cwd: str) -> tuple[str, str]:
     return (f.folders[best], best) if best else (f.other, "")
 
 
-def with_folder(f: Folders, folder: str, profile: str) -> Folders:
-    """`f` with `folder` on `profile` ("": not chosen any more)."""
+def with_folder(f: Folders, folder: str, profile: str, resolved: bool = False) -> Folders:
+    """`f` with `folder` on `profile` ("": not chosen any more). `resolved`: `folder` is its real path already
+    (shares.look's, asked in a process of its own), not looked up again here."""
+    key = os.path.normpath(folder) if resolved else norm(folder)
     chosen = dict(f.folders)
-    chosen.pop(norm(folder), None)
+    chosen.pop(key, None)
     if profile:
-        chosen[norm(folder)] = profile
+        chosen[key] = profile
     return Folders(chosen, f.other)
 
 

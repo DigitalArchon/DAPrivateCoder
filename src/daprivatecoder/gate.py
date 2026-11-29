@@ -107,8 +107,10 @@ class Gate:
         """The profile this session's folder runs on now ("": Claude as usual), or None: unknown."""
         from . import folders
 
+        # the session's folder is its proxy's os.getcwd(), a real path already: never looked up on its disk, which may
+        # be a share that has gone (folders.choice)
         def read(p):
-            return folders.choice(folders.load(), self.folder)[0] if p else folders.choice(folders.Folders(), self.folder)[0]
+            return folders.choice(folders.load() if p else folders.Folders(), self.folder, resolved=True)[0]
         return self._stamped(folders.path(), read)
 
     def why(self) -> str:

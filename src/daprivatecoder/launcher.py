@@ -531,7 +531,7 @@ def run_for_folder(argv: list[str]):
         raise LaunchError("`daprivatecoder claude --folders` is what the editor's switch runs: its Claude Code first, "
                           "then that Claude Code's arguments.")
     try:
-        profile_name = folders.choice(folders.load(), os.getcwd())[0]
+        profile_name = folders.choice(folders.load(), os.getcwd(), resolved=True)[0]
     except folders.FoldersError as e:
         raise LaunchError(str(e)) from None
     if not profile_name:

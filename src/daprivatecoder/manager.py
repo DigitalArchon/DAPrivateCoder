@@ -14,7 +14,7 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from . import __version__, commands, config, creds, editor, folders, gate, hostenv, launch, providers, usagelog
+from . import __version__, commands, config, creds, editor, folders, gate, hostenv, launch, providers, shares, usagelog
 from .config import ConfigError
 from .llm import capabilities, routes
 from .llm.client import is_tee
@@ -33,6 +33,8 @@ THEMES = ("dark", "light", "system")
 RECENT = 8                                  # folders remembered for "Open Claude Code"
 MODELS_FOR = 10 * 60                        # the list of private models is read again after this
 SHOWN = 40                                  # requests shown in Usage
+# a change waits this long at most for the one before it (_writes): nothing that can wait longer is done under it
+WRITE_WAIT_SECONDS = 15
 
 
 class UserError(Exception):
@@ -107,12 +109,28 @@ def _writes(method):
     """A change to the settings, the folders' choices or the window's preferences, made one at a time. Each reads its
     file, changes it and writes it whole, and the server answers each request on a thread of its own: two changes at
     once (Effort on one tab and Context on another, in quick succession) both read the file as it was, and the second
-    written took the first back out (until Nov 2026)."""
+    written took the first back out (until Nov 2026). Nothing that can wait on a share is done while one is made (a
+    user's folder is looked at first, in a process of its own: shares.look), and a change waits for the one before it
+    WRITE_WAIT_SECONDS at most, then says so: one whose folder was on a share that had gone held every change after
+    it, and the Open buttons, for good (until Nov 2026)."""
     @functools.wraps(method)
     def one_at_a_time(self, *args, **kwargs):
-        with self._writing:
+        if not self._writing.acquire(timeout=WRITE_WAIT_SECONDS):
+            raise UserError("Another change is still being saved, so this one wasn't made: try it again in a moment.")
+        try:
             return method(self, *args, **kwargs)
+        finally:
+            self._writing.release()
     return one_at_a_time
+
+
+def _looked_at(folder: str) -> tuple[bool, str]:
+    """(whether `folder` is a folder, its real path), looked at in a process of its own (shares.look), and said as the
+    window says it when it doesn't answer: nothing was changed."""
+    try:
+        return shares.look(folder)
+    except shares.Gone as e:
+        raise UserError(f"{e} Nothing was changed.") from None
 
 
 class Manager:
@@ -371,16 +389,33 @@ class Manager:
             raise UserError(f"{name}'s Claude Code already runs through another program ({value}): it was left as it is.")
         editor.switch(path, editor.wrapper_path() if on else None)
 
-    @_writes
     def set_folder(self, folder: str, profile: str) -> None:
         """How the editor's Claude Code runs in `folder` (and the folders in it): on `profile`, or as
-        usual ("")."""
+        usual (""). The folder is looked at before the change is made, never while it is (_writes)."""
         folder = os.path.expanduser((folder or "").strip())
         if profile:
             config.load().profile(profile)                 # said now if there's no such profile
-        if profile and not os.path.isdir(folder):
-            raise UserError(f"{folder or 'That'} isn't a folder.")
-        folders.save(folders.with_folder(self._folders(), folder, profile))
+            is_dir, real = _looked_at(folder)
+            if not is_dir:
+                raise UserError(f"{folder or 'That'} isn't a folder.")
+        else:
+            real = self._listed_as(folder)
+        self._choose(real, profile)
+
+    def _listed_as(self, folder: str) -> str:
+        """The folders' list's own name for `folder`, to take it off: as the list has it (the window's ×, which names
+        it so: nothing is looked at), else its real path, else, where it doesn't answer, as it is written."""
+        if os.path.normpath(folder) in self._folders().folders:
+            return os.path.normpath(folder)
+        try:
+            return shares.look(folder)[1]
+        except shares.Gone:
+            return os.path.normpath(os.path.abspath(folder))
+
+    @_writes
+    def _choose(self, real: str, profile: str) -> None:
+        """The folders' list with `real` (a real path) on `profile` ("": off it)."""
+        folders.save(folders.with_folder(self._folders(), real, profile, resolved=True))
 
     @_writes
     def set_other(self, profile: str) -> None:
@@ -397,24 +432,32 @@ class Manager:
         except folders.FoldersError as e:
             raise UserError(str(e)) from None
 
-    @_writes
     def open_in_editor(self, name: str, folder: str, profile: str, popen=None) -> None:
         """`folder` in editor `name`, its Claude Code on `profile`: the folder chosen so, the editor's switch
-        on, and the editor opened on it."""
+        on, and the editor opened on it. The folder is looked at first, in a process of its own, and no change
+        waits on it (_writes)."""
         folder = os.path.expanduser((folder or "").strip())
         if not folder:
             raise UserError("Choose the folder to work in first.")
         folder = os.path.normpath(folder)        # one folder once in Recent folders, typed with a "/" at its end or not
-        if not os.path.isdir(folder):
+        is_dir, real = _looked_at(folder)
+        if not is_dir:
             raise UserError(f"{folder} isn't a folder.")
         command = editor.open_command(name)
         if command is None:
             raise UserError(f"{name} couldn't be found here to open it.")
-        self.set_folder(folder, profile)
+        if profile:
+            config.load().profile(profile)                 # said now if there's no such profile
+        self._choose(real, profile)
         self.set_editor(name, True)
         import subprocess
         (popen or subprocess.Popen)([*command, folder], env=hostenv.host_env(), stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self._remember(folder)
+
+    @_writes
+    def _remember(self, folder: str) -> None:
+        """`folder` first in Recent folders."""
         prefs = self.prefs()
         prefs["recent"] = [folder] + [f for f in prefs["recent"] if f != folder][:RECENT - 1]
         self._save_prefs(prefs)
@@ -779,8 +822,9 @@ class Manager:
 
     # ------------------------------------------------------------------ opening Claude Code
 
-    @_writes
     def open(self, folder: str, profile: str = "private", popen=None) -> None:
+        """Claude Code on `profile` in a terminal, in `folder` (looked at by a process of its own: launch.py), and the
+        folder remembered."""
         folder = os.path.expanduser((folder or "").strip())
         if not folder:
             raise UserError("Choose the folder to work in first.")
@@ -793,9 +837,7 @@ class Manager:
             launch.open_in_terminal(folder, command, hostenv.host_env(), **({"popen": popen} if popen else {}))
         except launch.LaunchError as e:
             raise UserError(str(e)) from None
-        prefs = self.prefs()
-        prefs["recent"] = [folder] + [f for f in prefs["recent"] if f != folder][:RECENT - 1]
-        self._save_prefs(prefs)
+        self._remember(folder)
 
     @_writes
     def forget_folder(self, folder: str) -> None:

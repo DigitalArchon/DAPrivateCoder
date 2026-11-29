@@ -15,6 +15,8 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
+from . import shares
+
 # a terminal -> the words before the command ("rest": the command's words follow as they are;
 # "string": the command as one shell string after them)
 TERMINALS: dict[str, tuple[tuple[str, ...], str]] = {
@@ -80,14 +82,21 @@ def in_folder(folder: str, command: list[str]) -> list[str]:
 def open_in_terminal(folder: str, command: list[str], env: dict[str, str],
                      which: Callable[[str], str | None] | None = None,
                      popen: Callable[..., object] | None = None) -> list[str]:
-    """Open a terminal window running `command` in `folder`; the argv it was started with."""
+    """Open a terminal window running `command` in `folder`; the argv it was started with. The folder is looked at
+    by a process of its own (shares.look: one on a share that has gone is said so within SHARE_SECONDS), and the
+    terminal starts where this process is, its shell going into the folder (in_folder): started in the folder, the
+    terminal had this process wait on the share as it started, for good where the share had gone (until Nov 2026)."""
     where = Path(os.path.expanduser(folder))
-    if not where.is_dir():
+    try:
+        is_dir, _ = shares.look(str(where))
+    except shares.Gone as e:
+        raise LaunchError(str(e)) from None
+    if not is_dir:
         raise LaunchError(f"{folder} isn't a folder here.")
     argv = terminal_argv(in_folder(str(where), command), env, which)
     if argv is None:
         raise LaunchError("No terminal program was found here. Open one yourself and run claude-private in the "
                           "folder.")
-    (popen or subprocess.Popen)(argv, cwd=str(where), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-          stderr=subprocess.DEVNULL, start_new_session=True)
+    (popen or subprocess.Popen)(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True)
     return argv

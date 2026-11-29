@@ -176,10 +176,16 @@ def _editor(args) -> int:
         profile = "" if args.profile == "usual" else args.profile
         if profile:
             config.load().profile(profile)               # said now if there's no such profile
-        if not os.path.isdir(os.path.expanduser(args.which)):
+        # looked at in a process of its own: a folder on a share that has gone is said so, not waited on for good
+        from . import shares
+        try:
+            is_dir, real = shares.look(os.path.expanduser(args.which))
+        except shares.Gone as e:
+            raise CliError(f"{e} Nothing was changed.") from None
+        if not is_dir:
             raise CliError(f"{args.which} isn't a folder.")
-        folders.save(folders.with_folder(folders.load(), args.which, profile))
-        print(f"Claude Code in {folders.norm(args.which)} runs on {_kind_words(profile)}, in a new conversation, "
+        folders.save(folders.with_folder(folders.load(), real, profile, resolved=True))
+        print(f"Claude Code in {real} runs on {_kind_words(profile)}, in a new conversation, "
               "wherever the editor's switch is on.\n" + _folders_said())
         return 0
     found = [(name, path) for name, path in editor.editors()

@@ -71,7 +71,8 @@ def test_claude_code_opens_in_the_desktops_terminal_in_the_folder(tmp_path):
     argv = launch.open_in_terminal(str(tmp_path), ["claude-private"], {"XDG_CURRENT_DESKTOP": "X-Cinnamon"}, which,
                                    popen=lambda a, **kw: started.append((a, kw)))
     assert argv[:4] == ["gnome-terminal", "--", "/bin/sh", "-c"] and argv[-2:] == [str(tmp_path), "claude-private"]
-    assert started[0][1]["cwd"] == str(tmp_path) and started[0][1]["start_new_session"]
+    # started where this process is, its shell going into the folder: never a wait on the folder's disk here
+    assert "cwd" not in started[0][1] and started[0][1]["start_new_session"]
     with pytest.raises(launch.LaunchError, match="isn't a folder"):
         launch.open_in_terminal(str(tmp_path / "gone"), ["x"], {}, which, popen=lambda *a, **k: None)
 
@@ -298,7 +299,7 @@ async def test_claude_code_is_opened_in_a_folder_and_the_folder_remembered(windo
     argv, kw = started[-1]
     assert argv[:2] == ["xterm", "-e"] and argv[-6:] == [str(project), sys.executable, "-I", "-m", "daprivatecoder",
                                                          "claude-private"]
-    assert kw["cwd"] == str(project) and "APPIMAGE" not in kw["env"]
+    assert "cwd" not in kw and "APPIMAGE" not in kw["env"]
     assert st["recent"] == [str(project)]
     status, said = await call(app, "POST", "/api/open", {"folder": str(tmp_path / "gone")})
     assert status == 400 and "isn't a folder" in said["error"]
