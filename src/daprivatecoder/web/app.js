@@ -64,15 +64,40 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
+// How long the window waits for its server's answer, by what it asks (ms; 0: as long as it takes). The server's own
+// limits are shorter (a change waits 15 s at most for the one before it, a folder is given 10 s, the keyring 2 s):
+// this is for a server that doesn't answer at all, whose Open buttons stayed disabled for good until Nov 2026. A check
+// has a limit of its own there (3.5 minutes) and a Stop; the folder chooser waits on the user.
+const ANSWER_MS = 60000;
+function answerMs(path) {
+  if (path.startsWith("/api/choose-folder")) return 0;
+  if (path.startsWith("/api/check")) return 240000;
+  if (path.startsWith("/api/models") || path.startsWith("/api/hosts")) return 90000;
+  return ANSWER_MS;
+}
+
 async function api(method, path, body) {
-  const res = await fetch(path, {
-    method, headers: { "X-Token": TOKEN, "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  let data = {};
-  try { data = await res.json(); } catch { /* empty */ }
-  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
-  return data;
+  const ms = answerMs(path);
+  const ctl = ms ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), ms) : null;
+  const late = () => new Error(`DA Private Coder didn't answer in ${ms / 1000} seconds. Try again.`);
+  try {
+    let res;
+    try {
+      res = await fetch(path, {
+        method, headers: { "X-Token": TOKEN, "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body), ...(ctl ? { signal: ctl.signal } : {}),
+      });
+    } catch (e) {
+      throw ctl && ctl.signal.aborted ? late() : e;
+    }
+    let data = {};
+    try { data = await res.json(); } catch { if (ctl && ctl.signal.aborted) throw late(); }
+    if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
+    return data;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function toast(text, kind = "info", ms = 6000) {
@@ -1297,10 +1322,18 @@ function editing() {
   return [...document.querySelectorAll("#page input[type=password]")].some((i) => i.value);
 }
 
-// usage and the editor's settings can change outside the window: looked at again now and then
+// usage and the editor's settings can change outside the window: looked at again now and then, but never while the
+// last look is still on its way (one slow behind a keyring that didn't answer started another every 20 s, each waiting
+// on a worker of the server's, until there were none left: until Nov 2026)
 let looking = null;
+let lookOut = false;
+async function lookAgain() {
+  if (lookOut || document.hidden || editing()) return;
+  lookOut = true;
+  try { await guarded(refresh); } finally { lookOut = false; }
+}
 function begin() {
-  looking = setInterval(() => { if (!document.hidden && !editing()) guarded(refresh); }, 20000);
+  looking = setInterval(lookAgain, 20000);
   guarded(async () => { await refresh(); await loadModels(); });
 }
 // in a browser opened on a one-time code: the token first, for it (launchToken)

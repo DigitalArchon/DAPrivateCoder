@@ -914,3 +914,69 @@ async def test_a_reply_is_given_a_limit_in_all_whatever_keeps_it_alive(watching,
     answer = await call(p, "POST", "/v1/messages", message("private/glm-5-3", stream=False))
     assert answer.status_code == 502 and "took longer than 0.3 seconds" in answer.json()["error"]["message"]
     assert slow.closed
+
+
+# ---------------------------------------------------------------------- the page
+
+def node(code: str):
+    import json
+    import shutil
+    import subprocess
+    if shutil.which("node") is None:
+        pytest.skip("no node here to run the window's script")
+    done = subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_the_page_looks_again_only_once_its_last_look_is_back():
+    """The page asked for the state every 20 s whether or not its last request had come back: behind a keyring that
+    didn't answer, each one held a worker of the server's until there were none left (until Nov 2026)."""
+    import test_web
+    code = test_web.script("lookAgain") + """
+let lookOut = false;
+const document = { hidden: false };
+function editing() { return false; }
+async function guarded(fn) { return fn(); }
+let asked = 0, answer = null;
+function refresh() { asked += 1; return new Promise((resolve) => { answer = resolve; }); }
+(async () => {
+  lookAgain(); lookAgain(); lookAgain();          // 20 s apart, the first still out
+  const whileOut = asked;
+  answer();
+  await new Promise((r) => setTimeout(r, 0));
+  lookAgain();
+  console.log(JSON.stringify([whileOut, asked]));
+})();
+"""
+    assert node(code) == [1, 2]
+
+
+def test_the_page_waits_for_its_server_only_so_long():
+    """A server that never answered left the page waiting for good: the Open buttons stayed disabled (S.busy) and
+    the request was never said to have failed (until Nov 2026)."""
+    import test_web
+    code = test_web.script("api") + """
+const TOKEN = "t";
+function answerMs(path) { return path === "/api/choose-folder" ? 0 : 50; }
+let signals = [];
+function fetch(path, options) {
+  signals.push(Boolean(options.signal));
+  return new Promise((resolve, reject) => {
+    if (options.signal) options.signal.addEventListener("abort", () => reject(new Error("aborted")));
+  });
+}
+(async () => {
+  let said = "";
+  try { await api("POST", "/api/open", { folder: "/x" }); } catch (e) { said = e.message; }
+  api("POST", "/api/choose-folder", {});            // the user's own time: no limit of the page's
+  console.log(JSON.stringify([said, signals]));
+  process.exit(0);
+})();
+"""
+    assert node(code) == ["DA Private Coder didn't answer in 0.05 seconds. Try again.", [True, False]]
+    limits = test_web.script("ANSWER_MS", "answerMs") + """
+console.log(JSON.stringify(["/api/state", "/api/open", "/api/check", "/api/models?profile=tee", "/api/choose-folder"]
+  .map(answerMs)));
+"""
+    assert node(limits) == [60000, 60000, 240000, 90000, 0]
