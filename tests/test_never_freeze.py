@@ -188,6 +188,10 @@ async def test_the_windows_changes_may_unlock_and_its_look_may_not(prompting, tm
     with TestClient(app) as client:
         st = client.get("/api/state", headers={"x-token": "t0ken"}).json()
         assert st["key"]["error"] == creds.LOCKED_SAID and prompting.prompts == []
+        # the list of models the page loads as it opens, and a model's hosts it draws: the page's own, not the user's
+        client.get("/api/models?profile=standard", headers={"x-token": "t0ken"})
+        client.post("/api/hosts", headers={"x-token": "t0ken"}, json={"profile": "standard", "model": "m"})
+        assert prompting.prompts == []
         said = client.post("/api/key", headers={"x-token": "t0ken"}, json={"key": "sk-new-key-0001"}).json()
     assert "asks for its password" in said["error"] and len(prompting.prompts) == 1, "one, raised by the change"
 

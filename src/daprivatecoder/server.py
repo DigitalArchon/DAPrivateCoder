@@ -110,7 +110,9 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
     """`desktop` (app.Desktop, in the app window only) opens the folder chooser; `on_quit` ends the app;
     `launches`, the one-time codes a browser is opened with, exchanged for the token (POST /api/launch)."""
 
-    def api(handler):
+    def api(handler, own=True):
+        """`own`: whether a request is the user's own doing, which may ask a locked keyring for its password
+        (creds.users_own); a function of the request for a route the page also calls by itself."""
         async def endpoint(request: Request) -> Response:
             given = request.headers.get("x-token")
             # as bytes: a header with characters beyond ASCII is a wrong token, not an error
@@ -125,8 +127,10 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
                 return JSONResponse({"error": "That wasn't a JSON object."}, status_code=400, headers=HEADERS)
             try:
                 # what the user did in the window may ask a locked keyring for its password (creds.users_own): never
-                # the page's own look at what is set up, every 20 s
-                with contextlib.nullcontext() if handler is state else creds.users_own():
+                # what the page asks by itself (its look at what is set up every 20 s, the model list it loads as it
+                # opens, a model's hosts drawn): until Nov 2026 those raised a prompt at every start
+                users = own(request) if callable(own) else own
+                with creds.users_own() if users else contextlib.nullcontext():
                     result = await handler(request, body)
             except (UserError, ConfigError, EditorError, creds.KeyringUnavailable) as e:
                 return JSONResponse({"error": scrubbed(str(e))}, status_code=400, headers=HEADERS)
@@ -277,7 +281,7 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
     routes = [
         Route("/", index),
         Route("/api/launch", launch, methods=["POST"]),
-        Route("/api/state", api(state)),
+        Route("/api/state", api(state, own=False)),
         Route("/api/key", api(key), methods=["POST"]),
         Route("/api/commands", api(install), methods=["POST"]),
         Route("/api/editor", api(editor_switch), methods=["POST"]),
@@ -285,12 +289,13 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
         Route("/api/open-editor", api(open_editor), methods=["POST"]),
         Route("/api/profile", api(profile), methods=["POST"]),
         Route("/api/theme", api(theme), methods=["POST"]),
-        Route("/api/hosts", api(hosts), methods=["POST"]),
+        Route("/api/hosts", api(hosts, own=False), methods=["POST"]),
         Route("/api/route", api(route), methods=["POST"]),
         Route("/api/start", api(start), methods=["POST"]),
         Route("/api/setup", api(setup), methods=["POST"]),
         Route("/api/tee-names", api(tee_names), methods=["POST"]),
-        Route("/api/models", api(models)),
+        # the list the page loads as it opens isn't the user's doing; Refresh, and one after a change, is (fresh)
+        Route("/api/models", api(models, own=lambda request: bool(request.query_params.get("fresh")))),
         Route("/api/check", api(check), methods=["POST"]),
         Route("/api/open", api(open_folder), methods=["POST"]),
         Route("/api/forget", api(forget), methods=["POST"]),
