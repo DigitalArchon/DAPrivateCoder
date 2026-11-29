@@ -767,3 +767,30 @@ stopCheck().then(() => console.log(JSON.stringify({ stopping: S.stopping, posted
     assert json.loads(done.stdout) == {"stopping": True, "posted": [["POST", "/api/check", {"stop": True}]], "drawn": 1}
     section = test_web.script("verifySection")
     assert section.count('[h("span", { class: "spinner" }), stopButton()]') == 4 and "if (!S.stopping) throw e;" in section
+
+
+# ---------------------------------------------------------------------- a session's processes
+
+async def test_a_sessions_proxy_reads_its_key_off_its_loop():
+    """The proxy read the key from the keyring on its event loop, before each request: one that didn't answer held
+    every request of the session, and the replies streaming meanwhile (until Nov 2026)."""
+    from test_proxy import call, make, message
+    p, fake = make()
+
+    def slowly():
+        time.sleep(0.5)
+        return "sk-nano"
+    p._key = slowly
+    answer, ticks = await ticking_while(call(p, "POST", "/v1/messages", message("private/glm-5-3")))
+    assert answer.status_code == 200 and fake.keys == ["sk-nano"] and ticks >= 10
+
+
+async def test_the_search_server_reads_its_key_off_its_loop():
+    from daprivatecoder import search
+
+    def slowly():
+        time.sleep(0.5)
+        return None
+    server = search.SearchServer("zero-retention", "https://nano-gpt.com/api/v1", key=slowly, names=[])
+    (text, failed), ticks = await ticking_while(server.search({"query": "python asyncio timeout"}))
+    assert failed and "no NanoGPT API key" in text and ticks >= 10

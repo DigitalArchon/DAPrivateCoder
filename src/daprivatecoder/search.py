@@ -140,7 +140,9 @@ class SearchServer:
         if self.count >= MAX_SEARCHES:
             return f"Not searched: that's {MAX_SEARCHES} searches this session, the most allowed. Work with what you have.", True
         try:
-            key = self._key()
+            # off the server's loop: the keyring may not answer for a while (creds.ANSWER_SECONDS), and every message
+            # of Claude Code's waited on it meanwhile (until Nov 2026)
+            key = await asyncio.to_thread(self._key)
         except creds.KeyringUnavailable as e:
             return f"Not searched: {e}", True
         if not key:

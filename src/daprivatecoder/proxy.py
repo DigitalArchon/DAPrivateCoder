@@ -783,26 +783,31 @@ class Proxy:
         raise Refused(403, f"No API key for {NAMES[provider]} is stored: add it in DA Private Coder's window (Settings, "
                            f"{tab}), or run `daprivatecoder key set --provider {provider}`, then try again.")
 
-    def _private(self, model: str):
+    async def _key_for(self, provider: str = "nanogpt", at: str = "") -> str | None:
+        """_read_key, off the session's loop: the keyring may not answer for a while (creds.ANSWER_SECONDS), and every
+        request of the session, its replies streaming meanwhile, waited on the loop with it (until Nov 2026)."""
+        return await asyncio.to_thread(self._read_key, provider, at)
+
+    async def _private(self, model: str):
         if self.enclave is None:
             raise Refused(403, f"{model} is a NanoGPT Private Mode model, and {shown(self.base_url)} isn't NanoGPT: "
                                "nothing was sent.")
-        return self._private_client(self.base_url, self._read_key(), self.enclave)
+        return self._private_client(self.base_url, await self._key_for(), self.enclave)
 
-    def _chat_client(self, model: str, tier: str = ""):
+    async def _chat_client(self, model: str, tier: str = ""):
         """The client for a model's chat completions, by who seals or attests it (privacy): NanoGPT's Private Mode,
         Tinfoil direct and Chutes' end-to-end encryption sealed; NanoGPT's TEE/ models plain to NanoGPT (their
         enclave attested first, by the caller); any other plain to the provider, never to an address that takes
         only sealed requests, nor with a model only its own client sends (privacy.plain_refusal)."""
         found = self.privacy(model)
         if found.service == privacy.NANOGPT_PRIVATE:
-            return self._private(model)
+            return await self._private(model)
         if found.service == privacy.TINFOIL:
-            return Opened(self._tinfoil_client(self.provider_url, self._read_key(self.provider), self._tinfoil()))
+            return Opened(self._tinfoil_client(self.provider_url, await self._key_for(self.provider), self._tinfoil()))
         if found.service == privacy.CHUTES:
-            return Opened(self._chutes(model))
-        url, key = (self.base_url, self._read_key()) if found.service == privacy.NANOGPT_TEE \
-            else (self.provider_url, self._read_key(self.provider))
+            return Opened(await self._chutes(model))
+        url, key = (self.base_url, await self._key_for()) if found.service == privacy.NANOGPT_TEE \
+            else (self.provider_url, await self._key_for(self.provider))
         refusal = privacy.plain_refusal(url, f"the request for {model}", model=model,
                                         way_out="Choose another model with /model.")
         if refusal:
@@ -812,7 +817,7 @@ class Proxy:
             client = self._plain[(url, key or "")] = self._plain_client(url, key)
         return client
 
-    def _chutes(self, model: str):
+    async def _chutes(self, model: str):
         """A client for Chutes' -TEE `model`, every request sealed to an attested instance. The key goes to
         api.chutes.ai only when it was stored for one of Chutes' own hosts (llm/chutes_client.py not_chutes, the one
         exception to a key going only to its own origin); the instances' attestations and nonces are the session's
@@ -822,8 +827,11 @@ class Proxy:
         if self._chutes_state is None:
             self._chutes_state = ChutesState()
             self._chutes_http = make_client("https://api.chutes.ai", follow_redirects=False)
-        key = self._read_key(self.provider)
-        held = "" if self._given_key else creds.held_origin(self.provider, self.provider_url)
+        key = await self._key_for(self.provider)
+        try:
+            held = "" if self._given_key else await asyncio.to_thread(creds.held_origin, self.provider, self.provider_url)
+        except creds.KeyringUnavailable as e:
+            raise Refused(403, str(e)) from None           # said, and nothing sent
         return self._chutes_client(self.provider_url, key, held or creds.origin(self.provider_url),
                                    self._chutes_state, lambda att: self._chutes_attested(model, att),
                                    client=self._chutes_http)
@@ -925,7 +933,7 @@ class Proxy:
         than the one stored now. Raises Refused when it doesn't hold, or isn't done in time."""
         from .llm import tee
         async with self._tee_lock:
-            key = self._read_key() or ""
+            key = await self._key_for() or ""
             if key != self._tee_key:
                 # the kept clients look up each reply's signature with the key they were made with: a new key
                 # went unused by the checks until the attestations aged out (DA Toolkit's review, Nov 2026)
@@ -1125,7 +1133,7 @@ class Proxy:
         attested = await self._attest_tee(model) if nanogpt_tee else {}
         # checked against the record its attested key signs, as the attestation just made has it
         check = self._reply_check(model) if nanogpt_tee else None
-        client = self._chat_client(model, tier)
+        client = await self._chat_client(model, tier)
         effort = await self._effort(model, tier, VISION_EFFORT)
         # what was attested goes with it (the window says "TEE gateway" for RedPill's gateway)
         rec = {"model": model, "tier": tier, **self._service_field(model), **({"attested": attested["attested"]} if attested.get("attested") else {})}
@@ -1286,7 +1294,7 @@ class Proxy:
         attested = await self._attest_tee(model) if nanogpt_tee else {}
         # a TEE model's reply is checked against the record its attested key signs, once it has gone on
         check = self._reply_check(model) if nanogpt_tee else None
-        client = self._chat_client(model, tier)            # raises Refused: no key, not NanoGPT
+        client = await self._chat_client(model, tier)      # raises Refused: no key, not NanoGPT
         started = time.monotonic()
         # raises Refused (asked again) when it isn't known whether the model sees: never guessed
         native = await self.sees(model, tier) if has_images(data) else False
@@ -1386,7 +1394,7 @@ class Proxy:
                                         way_out="Choose another model with /model.")
         if refusal:
             raise Refused(403, refusal)
-        key = self._read_key(self.provider, at=base)
+        key = await self._key_for(self.provider, at=base)
         # Claude Code's metadata is this computer's device id and the session's: the provider knows the
         # account by its key, and needs neither
         # the thinking blocks of DA Private Coder's (another model's reasoning) aren't Claude's: Anthropic's
