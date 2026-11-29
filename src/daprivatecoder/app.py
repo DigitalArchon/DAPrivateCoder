@@ -27,6 +27,10 @@ WINDOW_SIZE = (560, 860)
 MIN_SIZE = (400, 480)
 SCREEN_MARGIN = (40, 100)            # for the panel, the title bar and some desk around it
 BACKGROUND = {"dark": "#111418", "light": "#f4f6f9", "system": "#111418"}
+# the folder chooser's start folder is given this long to answer (a share that has gone: it starts elsewhere), and
+# GTK this long to open the chooser, else it is given up
+START_SECONDS = 1.0
+OPEN_SECONDS = 10.0
 
 
 def _free_port() -> int:
@@ -46,6 +50,8 @@ class Desktop:
         self.tray = None
         self.visible = True
         self._told = False
+        # set as DA Private Coder quits: a folder chooser's wait for the user's choice ends with it
+        self.closing = threading.Event()
 
     @property
     def has_tray(self) -> bool:
@@ -72,18 +78,39 @@ class Desktop:
                    "Sessions using it keep working. To stop them, choose Quit from its tray icon.")
 
     def choose_folder(self, start: str = "") -> str:
-        """The folder the user picks ("" if they cancel). Blocks until they do."""
+        """The folder the user picks ("" if they cancel, or DA Private Coder quits meanwhile). Blocks until they do
+        (on the server's worker, never the GTK main thread). The folder it starts in is looked at here first, in a
+        process of its own given START_SECONDS (shares.look): a remembered folder on a share that had gone was statted
+        on the GTK main thread, which froze the window for good (until Nov 2026). One that doesn't answer in time, or
+        isn't a folder, isn't started in. The chooser is the window's own (transient for it, and gone with it), and
+        one GTK hasn't opened within OPEN_SECONDS is given up and never opened late."""
         from gi.repository import GLib, Gtk
 
+        from . import shares
+        if start:
+            try:
+                is_dir, _ = shares.look(start, START_SECONDS)
+            except shares.Gone:
+                is_dir = False
+            start = start if is_dir else ""
         result: dict = {}
-        done = threading.Event()
+        opened, done, deciding = threading.Event(), threading.Event(), threading.Lock()
+        state = {"given_up": False}
 
         def run():
             try:
+                with deciding:
+                    if state["given_up"] or self.closing.is_set():
+                        return False
+                    opened.set()
                 dialog = Gtk.FileChooserDialog(title="The folder to work in", action=Gtk.FileChooserAction.SELECT_FOLDER)
                 dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Open", Gtk.ResponseType.ACCEPT)
                 dialog.set_modal(True)
-                if start and os.path.isdir(start):
+                parent = getattr(self.window, "native", None)
+                if isinstance(parent, Gtk.Window):
+                    dialog.set_transient_for(parent)
+                    dialog.set_destroy_with_parent(True)
+                if start:
                     dialog.set_current_folder(start)
                 # the folder chosen kept out of the desktop's recent files list (recentguard)
                 if recentguard.run(dialog) == Gtk.ResponseType.ACCEPT:
@@ -94,7 +121,14 @@ class Desktop:
             return False
 
         GLib.idle_add(run)
-        done.wait()
+        if not opened.wait(OPEN_SECONDS):
+            with deciding:
+                if not opened.is_set():
+                    state["given_up"] = True     # the GTK main loop never came to it: it won't open late
+                    return ""
+        while not done.wait(0.5):
+            if self.closing.is_set():
+                return ""
         return result.get("folder", "")
 
 

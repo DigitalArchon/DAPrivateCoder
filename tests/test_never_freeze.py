@@ -245,3 +245,122 @@ def test_which_mounts_are_network_shares_is_read_from_the_kernels_table_and_a_fo
     (tmp_path / "link").symlink_to(tmp_path / "real")
     assert shares.look(str(tmp_path / "link")) == (True, str(tmp_path / "real"))
     assert shares.look(str(tmp_path / "nothing")) == (False, str(tmp_path / "nothing"))
+
+
+# ---------------------------------------------------------------------- the folder chooser
+
+class StandInDialog:
+    """Gtk.FileChooserDialog's stand-in: where it was told to start, whom it was made the child of, and how long it
+    was open on the stand-in main thread."""
+    made: list = []
+
+    def __init__(self, **kw):
+        self.started_in, self.parent, self.answer = None, None, threading.Event()
+        StandInDialog.made.append(self)
+
+    def add_buttons(self, *a):
+        pass
+
+    def set_modal(self, modal):
+        pass
+
+    def set_transient_for(self, parent):
+        self.parent = parent
+
+    def set_destroy_with_parent(self, yes):
+        pass
+
+    def set_current_folder(self, folder):
+        self.started_in = folder
+
+    def run(self):
+        self.answer.wait(5)
+        return 0
+
+    def destroy(self):
+        pass
+
+
+@pytest.fixture
+def chooser(monkeypatch):
+    """Desktop.choose_folder with GTK's dialog stood in for, its main loop a thread of its own (`main["took"]`: how
+    long each call there took), or none at all (main["held"]: what was handed to it)."""
+    gi = pytest.importorskip("gi")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+
+    from daprivatecoder import app, recentguard
+    StandInDialog.made = []
+    monkeypatch.setattr(Gtk, "FileChooserDialog", StandInDialog)
+    monkeypatch.setattr(recentguard, "run", lambda dialog: dialog.run())
+    main: dict = {"took": [], "held": [], "loop": True}
+
+    def idle_add(fn, *a):
+        if not main["loop"]:
+            main["held"].append(fn)
+            return 0
+
+        def on_main():
+            started = time.monotonic()
+            fn()
+            main["took"].append(time.monotonic() - started)
+        threading.Thread(target=on_main, daemon=True).start()
+        return 0
+    monkeypatch.setattr(GLib, "idle_add", idle_add)
+    return app, main
+
+
+def test_the_folder_chooser_never_looks_at_its_start_folder_on_the_gtk_main_thread(chooser, share_gone):
+    """A remembered folder on a share that had gone was statted on the GTK main thread as the chooser opened: the
+    window froze for good (until Nov 2026). It is looked at first, apart, and not started in when it doesn't answer."""
+    app, main = chooser
+    gone, here = share_gone
+    desktop = app.Desktop()
+    picked: list = []
+    worker = threading.Thread(target=lambda: picked.append(desktop.choose_folder(gone)))
+    worker.start()
+    for _ in range(300):
+        if StandInDialog.made:
+            break
+        time.sleep(0.01)
+    StandInDialog.made[0].answer.set()
+    worker.join(5)
+    assert picked == [""] and StandInDialog.made[0].started_in is None
+    assert max(main["took"]) < 0.5
+    StandInDialog.made = []
+    worker = threading.Thread(target=lambda: picked.append(desktop.choose_folder(here)))
+    worker.start()
+    for _ in range(300):
+        if StandInDialog.made:
+            break
+        time.sleep(0.01)
+    StandInDialog.made[0].answer.set()
+    worker.join(5)
+    assert StandInDialog.made[0].started_in == here
+
+
+def test_a_chooser_gtk_doesnt_open_in_time_is_given_up_and_never_opened_late(chooser, monkeypatch):
+    app, main = chooser
+    monkeypatch.setattr(app, "OPEN_SECONDS", 0.2, raising=False)
+    main["loop"] = False
+    picked: list = []
+    worker = threading.Thread(target=lambda: picked.append(app.Desktop().choose_folder()), daemon=True)
+    worker.start()
+    worker.join(2)
+    assert picked == [""]
+    for fn in main["held"]:
+        fn()                                        # the main loop comes to it, late
+    assert StandInDialog.made == []
+
+
+def test_quitting_ends_the_wait_for_a_chooser_left_open(chooser):
+    app, main = chooser
+    desktop = app.Desktop()
+    picked: list = []
+    worker = threading.Thread(target=lambda: picked.append(desktop.choose_folder()))
+    worker.start()
+    time.sleep(0.2)
+    desktop.closing.set()
+    worker.join(2)
+    assert picked == [""]
+    StandInDialog.made[0].answer.set()
