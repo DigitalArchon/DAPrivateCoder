@@ -128,7 +128,9 @@ DA Private Coder runs Claude Code only while it is open (its window, or `dapriva
 Closing the window doesn't close it where your desktop has a tray: it stays there, its sessions keep
 working, and the first time a notification says so. Its tray icon opens the window again (as does
 launching it again), and **Quit**, in its menu or at the bottom of the window, closes it. Without a
-tray (GNOME without the AppIndicator extension, say), closing the window quits.
+tray (GNOME without the AppIndicator extension, say), closing the window quits. Where the desktop would
+show a tray icon but the AppIndicator library it needs isn't installed (KDE on CachyOS, say), a
+notification says so once, with the package to install for one.
 
 Once it has quit, every session on it stops at its next request, saying "DA Private Coder is closed,
 so nothing was sent", and a reply already under way stops where it is; opened again, each goes on

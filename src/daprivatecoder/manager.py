@@ -160,7 +160,9 @@ class Manager:
                 # what "Start Claude Code" opens: a private, TEE or standard session
                 "start": data.get("start") if data.get("start") in SESSIONS else "private",
                 # the provider Setup was given (setup_provider): NanoGPT unless another was chosen there
-                "setup": data.get("setup") if data.get("setup") in providers.PROVIDERS else "nanogpt"}
+                "setup": data.get("setup") if data.get("setup") in providers.PROVIDERS else "nanogpt",
+                # whether a notification has said that a tray icon needs the AppIndicator library (tray.tell_of_library)
+                "told_tray_library": data.get("told_tray_library") is True}
 
     def _save_prefs(self, prefs: dict) -> None:
         path = prefs_path()
@@ -619,6 +621,13 @@ class Manager:
             raise UserError(f"A session is one of {', '.join(SESSIONS)}.")
         prefs = self.prefs()
         prefs["start"] = session
+        self._save_prefs(prefs)
+
+    @_writes
+    def told_tray_library(self) -> None:
+        """Remember that the tray library's notification was shown (tray.tell_of_library), so it isn't again."""
+        prefs = self.prefs()
+        prefs["told_tray_library"] = True
         self._save_prefs(prefs)
 
     @_writes

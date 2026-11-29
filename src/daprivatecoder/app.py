@@ -100,6 +100,28 @@ class Desktop:
             return False
         GLib.idle_add(make)
 
+    def tell_of_tray_library(self, manager) -> threading.Thread | None:
+        """Where there's no tray only because the AppIndicator library isn't installed, a notification says once what
+        to install for one (tray.tell_of_library), from a thread of its own (the thread; None where none is due): it
+        reads the settings, asks the session bus and waits on the notification service, none of which the GTK main
+        thread, which made the tray, may wait for. It is remembered in the window's settings once shown."""
+        if not getattr(self.tray, "library_missing", False):
+            return None
+        from .manager import UserError
+        from .tray import tell_of_library
+
+        def told() -> bool:
+            return manager.prefs()["told_tray_library"]
+
+        def remember() -> None:
+            try:
+                manager.told_tray_library()
+            except (OSError, UserError):      # not remembered: said again at the next start
+                pass
+        thread = threading.Thread(target=tell_of_library, args=(told, remember), daemon=True, name="tray-library")
+        thread.start()
+        return thread
+
     def choose_folder(self, start: str = "") -> str:
         """The folder the user picks ("" if they cancel, or DA Private Coder quits meanwhile). Blocks until they do
         (on the server's worker, never the GTK main thread). The folder it starts in is looked at here first, in a
@@ -453,6 +475,7 @@ def main(argv: list[str] | None = None) -> None:
             def on_started():
                 def made() -> None:
                     manager.tray = desktop.has_tray
+                    desktop.tell_of_tray_library(manager)
                 desktop.make_tray(quit_all, made)
                 shown["show"] = show_window
 
