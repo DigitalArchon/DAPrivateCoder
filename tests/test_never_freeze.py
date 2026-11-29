@@ -364,3 +364,173 @@ def test_quitting_ends_the_wait_for_a_chooser_left_open(chooser):
     worker.join(2)
     assert picked == [""]
     StandInDialog.made[0].answer.set()
+
+
+# ---------------------------------------------------------------------- quitting
+
+SRC = str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src")
+APP_PRELUDE = """\
+import atexit, sys, threading, time
+sys.path[:0] = [{src!r}]
+from daprivatecoder import app, manager, tray
+# never handed over to a DA Private Coder of this user's that is running here
+tray.claim_single_instance = lambda on_show: (True, "")
+atexit.register(lambda: print("exit handlers ran", flush=True))
+{more}
+app.main(["--no-open", "--port", "0"])
+"""
+
+
+def run_app(tmp_path, more: str = ""):
+    """DA Private Coder's server (app.main, in the browser, opening nothing) in a process of its own, with a home of
+    its own; (the process, its address with the token, the environment it has)."""
+    import os
+    import re
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "DISPLAY", "WAYLAND"))}
+    for name, sub in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"),
+                      ("XDG_DATA_HOME", "data")):
+        env[name] = str(tmp_path / "app" / sub)
+        os.makedirs(env[name], exist_ok=True)
+    env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"
+    proc = subprocess.Popen([sys.executable, "-c", APP_PRELUDE.format(src=SRC, more=more)], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    # what it prints read aside, given 20 s to name the address: a server that never starts prints nothing, and the
+    # test mustn't wait on it
+    found: list = []
+
+    def read():
+        for line in proc.stdout:
+            match = re.search(r"(http://127\.0\.0\.1:\d+)/#t=([\w-]+)", line)
+            if match:
+                found.append(match.group(0))
+                return
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(20)
+    return proc, found[0] if found else "", env
+
+
+def test_quit_ends_the_app_with_work_still_waiting_and_its_sessions_stop_at_once(tmp_path):
+    """Quit stopped the window's server, which then gave its workers 300 s, and Python waited for each for good: one
+    waiting on a keyring or a share that never answered kept the process, its lock (its sessions went on sending)
+    and its single-instance name (every launch after it said it was running already), until Nov 2026."""
+    import os
+    import re
+
+    import httpx
+    proc, url, env = run_app(tmp_path, more="manager.Manager.state = lambda self: time.sleep(600)")
+    try:
+        assert url, proc.stderr.read() if proc.poll() is not None else "no address printed"
+        base, token = re.match(r"(.*)/#t=(.*)", url).groups()
+        # a look at what is set up that never comes back (as one on a share that has gone would)
+        threading.Thread(target=lambda: httpx.get(f"{base}/api/state", headers={"X-Token": token}, timeout=60),
+                         daemon=True).start()
+        time.sleep(0.5)
+        quit_at = time.monotonic()
+        assert httpx.post(f"{base}/api/quit", headers={"X-Token": token}, timeout=10).status_code == 200
+        out, _ = proc.communicate(timeout=20)
+        assert time.monotonic() - quit_at < 10
+        assert proc.returncode == 0 and "exit handlers ran" in out
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+    from daprivatecoder import gate
+    os.environ["XDG_STATE_HOME"] = env["XDG_STATE_HOME"]
+    assert not gate.window_open()
+
+
+def test_the_windows_server_that_doesnt_start_is_said_so_in_time(tmp_path):
+    more = ("app.SERVER_START_SECONDS = 0.5\nimport uvicorn, asyncio\n"
+            "async def never(self, sockets=None): await asyncio.sleep(600)\nuvicorn.Server.serve = never")
+    proc, url, _ = run_app(tmp_path, more=more)
+    try:
+        _, err = proc.communicate(timeout=20)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+    assert proc.returncode == 1 and "didn't start within 0.5 seconds" in err
+
+
+def test_a_sessions_proxy_ends_and_takes_its_files_with_it_whatever_its_workers_wait_on(monkeypatch, ended):
+    """Once its Claude Code had gone, the proxy's asyncio.run gave its workers 300 s, Python then waited for each for
+    good, and the session's files (its token, and what the window lists of it) went only after that (until Nov
+    2026)."""
+    import asyncio
+    import socket
+
+    from daprivatecoder import cli, launcher, proxy
+    stuck = threading.Event()
+
+    async def served(p, sock, ready=None, parent=None):
+        asyncio.get_running_loop().run_in_executor(None, stuck.wait, 30)      # an attestation that never ends
+        await asyncio.sleep(0.05)
+    monkeypatch.setattr(proxy, "serve", served)
+    monkeypatch.setattr(launcher, "die_with_parent", lambda parent: None)
+    monkeypatch.setenv("DAPRIVATECODER_TOKEN", "t" * 40)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen()
+    seen: list = []
+    real_unlink = __import__("pathlib").Path.unlink
+
+    def unlink(self, missing_ok=False):
+        seen.append((self.name, round(time.monotonic() - started, 1)))
+        return real_unlink(self, missing_ok=missing_ok)
+    monkeypatch.setattr(__import__("pathlib").Path, "unlink", unlink)
+    started = time.monotonic()
+    try:
+        assert cli.main(["serve", "--profile", "private", "--fd", str(sock.detach())]) == 0
+        assert time.monotonic() - started < 5
+        assert any(name.startswith("session-") for name, _ in seen) and not launcher.live_sessions()
+        assert ended == [0]                       # and the process would have ended there, its worker left
+    finally:
+        stuck.set()
+
+
+async def test_a_proxy_that_doesnt_start_is_said_so_in_time(monkeypatch):
+    import uvicorn
+
+    from daprivatecoder import config, proxy
+
+    async def never(self, sockets=None):
+        import asyncio
+        await asyncio.sleep(600)
+    monkeypatch.setattr(uvicorn.Server, "serve", never)
+    monkeypatch.setattr(proxy, "START_SECONDS", 0.3)
+    p = proxy.Proxy(config.DEFAULTS.profile("private"), "https://nano-gpt.com/api/v1", "t" * 40, key=lambda: "k")
+    sock = proxy.listen()
+    try:
+        import asyncio
+        with pytest.raises(TimeoutError, match="didn't start within 0.3 seconds"):
+            await asyncio.wait_for(proxy.serve(p, sock), 5)
+    finally:
+        sock.close()
+
+
+def test_a_loop_ending_lets_go_of_its_workers_and_a_process_at_work_still_ends(tmp_path):
+    import subprocess
+    import sys
+    script = f"""\
+import asyncio, atexit, sys, threading, time
+sys.path[:0] = [{SRC!r}]
+from daprivatecoder import leaving
+atexit.register(lambda: print("exit handlers ran", flush=True))
+stuck = threading.Event()
+
+async def main():
+    asyncio.get_running_loop().run_in_executor(None, stuck.wait, 600)
+    await asyncio.sleep(0.05)
+    return "done"
+began = time.monotonic()
+print(leaving.run(main()), round(time.monotonic() - began), flush=True)
+leaving.leave(3)
+print("not ended", flush=True)
+"""
+    started = time.monotonic()
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30)
+    assert time.monotonic() - started < 10
+    assert done.returncode == 3 and done.stdout.splitlines() == ["done 0", "exit handlers ran"], done.stderr

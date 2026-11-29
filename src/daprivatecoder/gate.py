@@ -38,6 +38,20 @@ def hold() -> None:
     _held = fd
 
 
+def let_go() -> None:
+    """DA Private Coder closed: the lock let go of now, so its sessions stop at their next request, rather than once
+    this process has ended (which waited on its work still under way, for good on a keyring or a share that never
+    answered, until Nov 2026)."""
+    global _held
+    if _held is None:
+        return
+    fd, _held = _held, None
+    try:
+        os.close(fd)                     # the lock goes with the file's last descriptor
+    except OSError:
+        pass
+
+
 def window_open() -> bool:
     """Whether a window of DA Private Coder's holds the lock now. Unknown counts as closed: nothing is
     sent on a guess."""

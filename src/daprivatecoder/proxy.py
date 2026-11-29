@@ -84,6 +84,8 @@ MODEL_LIST_SECONDS = 2.5
 # a provider's model list: how long it may take, and how soon it's asked for again after it couldn't be read
 CAPS_SECONDS = 20
 CAPS_RETRY_SECONDS = 30
+# the proxy's server is given this long to start
+START_SECONDS = 30
 
 
 def handed_back(messages: list[dict]) -> bool:
@@ -1469,10 +1471,15 @@ async def serve(proxy: Proxy, sock: socket.socket, ready: Callable[[int], None] 
                             loop="asyncio")
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve(sockets=[sock]))
+    began = time.monotonic()
     while not server.started:
         if task.done():
             task.result()                       # it failed to start: say why
             return
+        if time.monotonic() - began > START_SECONDS:
+            server.should_exit = True
+            task.cancel()
+            raise TimeoutError(f"DA Private Coder's proxy didn't start within {START_SECONDS} seconds.")
         await asyncio.sleep(0.01)
     if ready is not None:
         ready(sock.getsockname()[1])

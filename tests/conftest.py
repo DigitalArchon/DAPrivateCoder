@@ -29,6 +29,17 @@ class MemoryKeyring(KeyringBackend):
 
 
 @pytest.fixture(autouse=True)
+def ended(monkeypatch):
+    """leaving.leave ends the process when threads are still at work (a test's own loop's workers, when a command
+    is run in it): never the test run's. The codes it would have ended with, instead."""
+    from daprivatecoder import leaving
+    codes: list[int] = []
+    monkeypatch.setattr(leaving, "_end", codes.append)
+    monkeypatch.setattr(leaving, "THREADS_SECONDS", 0.0)
+    return codes
+
+
+@pytest.fixture(autouse=True)
 def ring(tmp_path, monkeypatch):
     (tmp_path / "home").mkdir()
     monkeypatch.setenv("HOME", str(tmp_path / "home"))

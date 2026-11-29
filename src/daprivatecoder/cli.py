@@ -380,7 +380,8 @@ def _check(args) -> int:
             client.close()
         return 1 if failed else 0
     run = {"tinfoil": tinfoil, "chutes": chutes}.get(service) or {"private": private, "tee": tee}.get(profile.kind, standard)
-    return asyncio.run(run())
+    from . import leaving
+    return leaving.run(run())
 
 
 def _log(args) -> int:
@@ -432,9 +433,7 @@ def _log(args) -> int:
 
 
 def _search_server(args) -> int:
-    import asyncio
-
-    from . import gate, search
+    from . import gate, leaving, search
     from .usagelog import UsageLog
     cfg = config.load(Path(args.config) if args.config else None)
     profile = cfg.profile(args.profile)
@@ -444,14 +443,13 @@ def _search_server(args) -> int:
     # the editor that started the session (if one did) still running it, in its folder
     server = search.SearchServer(profile.web_search, cfg.base_url, log=log,
                                  gate=gate.Gate(profile.name, editors, args.folder or os.getcwd()).why)
-    asyncio.run(search.serve_stdio(server))
+    leaving.run(search.serve_stdio(server))
     return 0
 
 
 # ---------------------------------------------------------------------- the proxy
 
 def _serve(args) -> int:
-    import asyncio
     import json
     import socket
     import time
@@ -508,8 +506,17 @@ def _serve(args) -> int:
         signal.signal(signum, signal.SIG_DFL)
         os.kill(os.getpid(), signum)
     signal.signal(signal.SIGTERM, ended)
+
+    async def serving() -> None:
+        try:
+            await proxy.serve(p, sock, ready=ready, parent=args.parent)
+        finally:
+            gone()                      # at once: the window lists the session as long as its file is there
+    from . import leaving
     try:
-        asyncio.run(proxy.serve(p, sock, ready=ready, parent=args.parent))
+        # its workers aren't waited for as it ends (leaving.run): asyncio.run gave them 300 s, and Python then waited
+        # for each for good, and the session's files went only after that (until Nov 2026)
+        leaving.run(serving())
     finally:
         gone()
     return 0
@@ -597,11 +604,14 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["claude"]:
         return _claude(argv[1:])
     args = _parser().parse_args(argv)
-    from . import creds, editor, folders
+    from . import creds, editor, folders, leaving
     try:
-        return args.func(args) or 0
+        code = args.func(args) or 0
     # the folders' file that can't be read, and a port taken (serve), were tracebacks (until Nov 2026)
     except (ConfigError, CliError, creds.KeyringUnavailable, editor.EditorError, folders.FoldersError, OSError) as e:
-        return _fail("daprivatecoder", e)
+        code = _fail("daprivatecoder", e)
     except KeyboardInterrupt:
-        return 130
+        code = 130
+    # done: whatever its workers still wait on (an attestation given up, a keyring), the command ends here
+    leaving.leave(code)
+    return code

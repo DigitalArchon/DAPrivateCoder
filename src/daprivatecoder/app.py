@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import recentguard
+from . import leaving, recentguard
 from .hostenv import HOST_TYPELIB_DIRS, open_url, set_for_self
 
 NAME = "DA Private Coder"
@@ -31,6 +31,9 @@ BACKGROUND = {"dark": "#111418", "light": "#f4f6f9", "system": "#111418"}
 # GTK this long to open the chooser, else it is given up
 START_SECONDS = 1.0
 OPEN_SECONDS = 10.0
+# the window's server is given this long to start, and to stop once quit (it gives open requests 3 s)
+SERVER_START_SECONDS = 30.0
+SERVER_STOP_SECONDS = 5.0
 
 
 def _free_port() -> int:
@@ -340,11 +343,17 @@ def main(argv: list[str] | None = None) -> None:
     app = create_app(token, manager, desktop, on_quit=lambda: quit_all(), launches=launches)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", http="h11",
                                            ws="none", loop="asyncio", lifespan="off", timeout_graceful_shutdown=3))
-    thread = threading.Thread(target=server.run, daemon=True)
+    # on a loop whose workers aren't waited for as it ends (leaving.run): asyncio.run gave them 300 s, and Python
+    # then waited for each for good (one on a keyring that never answered, say)
+    thread = threading.Thread(target=lambda: leaving.run(server.serve()), daemon=True, name="window-server")
     thread.start()
+    started = time.monotonic()
     while not server.started:
         if not thread.is_alive():
             raise SystemExit("The window's server failed to start.")
+        if time.monotonic() - started > SERVER_START_SECONDS:
+            server.should_exit = True
+            raise SystemExit(f"The window's server didn't start within {SERVER_START_SECONDS:g} seconds.")
         time.sleep(0.05)
     base = f"http://127.0.0.1:{port}"
     # the token in the fragment, which a browser never sends anywhere (nor keeps in a server's logs); the
@@ -411,5 +420,11 @@ def main(argv: list[str] | None = None) -> None:
         pass
     finally:
         recentguard.put_back()          # GTK writes the list from its model as the loop ends
+        # closed: its sessions stop at their next request from now on, and a folder chooser left open stops waiting
+        gate.let_go()
+        if desktop is not None:
+            desktop.closing.set()
         server.should_exit = True
-        thread.join(timeout=10)
+        thread.join(timeout=SERVER_STOP_SECONDS)
+        # and the process ends, whatever its workers still wait on (a keyring, a share): Python would wait for them
+        leaving.leave()
