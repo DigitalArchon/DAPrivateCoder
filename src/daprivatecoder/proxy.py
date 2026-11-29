@@ -38,6 +38,7 @@ import secrets
 import socket
 import sys
 import time
+from contextlib import aclosing
 from typing import Awaitable, Callable
 
 import httpx
@@ -86,6 +87,11 @@ CAPS_SECONDS = 20
 CAPS_RETRY_SECONDS = 30
 # the proxy's server is given this long to start
 START_SECONDS = 30
+# a reply on its way to Claude Code: whether it may go on (DA Private Coder still open, the editor's switch still this
+# session's) is asked this often as it passes, and it is given this long in all (the provider's timeouts are each
+# read's, which a stream's keep-alives start again: ReplyWatch)
+GATE_EVERY_SECONDS = 1.0
+REPLY_SECONDS = 60 * 60
 # NanoGPT Private Mode's attestation is given this long in all, as Tinfoil's router's and a TEE model's are: the shared
 # Enclave (llm/private_mode.py) waits on its verifier with no limit of its own, holding the lock every private request
 # waits on (attesting_within)
@@ -339,6 +345,57 @@ def stream_error(said: str) -> bytes:
     """An error as Anthropic tells one mid-stream: Claude Code says so, and may ask again."""
     return ("event: error\ndata: " + json.dumps({"type": "error", "error": {
         "type": "api_error", "message": f"{said}. Asking again may work."}}) + "\n\n").encode()
+
+
+def stream_stopped(said: str, retry: bool) -> bytes:
+    """A reply stopped here (ReplyWatch), as Anthropic tells an error mid-stream: one closed DA Private Coder stopped
+    isn't to be asked again (it would be refused, saying why), one that took too long may be."""
+    return ("event: error\ndata: " + json.dumps({"type": "error", "error": {
+        "type": "api_error" if retry else "permission_error",
+        "message": f"{said} Asking again may work." if retry else said}}) + "\n\n").encode()
+
+
+class ReplyStopped(Exception):
+    """A reply stopped here on its way (ReplyWatch): `retry` whether asking again may help."""
+
+    def __init__(self, said: str, retry: bool):
+        super().__init__(said)
+        self.retry = retry
+
+
+class ReplyWatch:
+    """A reply as it passes to Claude Code: why it is to be stopped where it is ("": it goes on). DA Private Coder
+    closed since it began, or the editor's switch no longer this session's (the gate, asked at most every
+    GATE_EVERY_SECONDS), or the reply past REPLY_SECONDS in all. The gate was asked only as each request began, so a
+    reply went on to its end after Quit, billed; and the provider's timeouts are each read's, which a stream's
+    keep-alives start again, so one never ended (until Nov 2026)."""
+
+    def __init__(self, gate: Callable[[], str] | None, model: str):
+        self._gate, self._model = gate, model
+        self._began = self._asked = time.monotonic()
+        self.retry = False
+
+    def why(self) -> str:
+        now = time.monotonic()
+        if now - self._began > REPLY_SECONDS:
+            self.retry = True
+            return f"{self._model}'s reply took longer than {_seconds_said(REPLY_SECONDS)}, so it was stopped there."
+        if self._gate is not None and now - self._asked >= GATE_EVERY_SECONDS:
+            self._asked = now
+            why = self._gate()
+            if why:
+                self.retry = False
+                return f"The reply was stopped there: {why}"
+        return ""
+
+    async def events(self, events):
+        """`events` (the model's) as they come, until why() says otherwise: ReplyStopped then, the stream closed."""
+        async with aclosing(events) as passing:
+            async for event in passing:
+                why = self.why()
+                if why:
+                    raise ReplyStopped(why, self.retry)
+                yield event
 
 
 def _error_text(raw: bytes) -> str:
@@ -1085,11 +1142,15 @@ class Proxy:
                 sent = prm.get("reasoning_effort")
                 started = False
                 try:
-                    async for event in client.stream(model, msgs, tools, prm, **({"exact": True} if exact else {})):
-                        started = True
-                        if event[0] == "done" and ended is not None:
-                            ended["reply"] = event[1]
-                        yield event
+                    # closed with this stream, at once: a reply stopped here (ReplyWatch) ends its request to the model
+                    # then, not once the garbage collector comes to it
+                    async with aclosing(client.stream(model, msgs, tools, prm, **({"exact": True} if exact else {}))) \
+                            as replying:
+                        async for event in replying:
+                            started = True
+                            if event[0] == "done" and ended is not None:
+                                ended["reply"] = event[1]
+                            yield event
                     return
                 except Exception as e:
                     if started or attempt == 2:
@@ -1352,9 +1413,12 @@ class Proxy:
         if not data.get("stream"):
             stats: dict = {}
             try:
-                reply = await message(events, model, estimate, stats=stats, thinking=show)
+                reply = await message(ReplyWatch(self._gate, model).events(events), model, estimate, stats=stats,
+                                      thinking=show)
             except Exception as e:  # noqa: BLE001
-                refusal = upstream_refusal(model, e, self._provider_of(model), answering=True)
+                refusal = Refused(403 if not e.retry else 502, str(e), "permission_error" if not e.retry else "api_error",
+                                  retry=e.retry) if isinstance(e, ReplyStopped) \
+                    else upstream_refusal(model, e, self._provider_of(model), answering=True)
                 await done(stats, refusal.status, error=str(e)[:300])
                 refusal.logged = True
                 raise refusal from e
@@ -1365,10 +1429,18 @@ class Proxy:
         async def body():
             stats: dict = {}
             n = 0
+            watch = ReplyWatch(self._gate, model)
             try:
-                async for chunk in sse(events, model, estimate, stats=stats, thinking=show):
-                    n += len(chunk)
-                    yield chunk
+                # sse pings every few seconds while the model is quiet, so it is looked at then too
+                async with aclosing(sse(events, model, estimate, stats=stats, thinking=show)) as chunks:
+                    async for chunk in chunks:
+                        why = watch.why()
+                        if why:
+                            stats["error"] = why
+                            yield stream_stopped(why, watch.retry)
+                            break
+                        n += len(chunk)
+                        yield chunk
             finally:
                 await done(stats, 502 if stats.get("error") else 200, bytes_in=n,
                            **({"error": stats["error"][:300]} if stats.get("error") else {}))
@@ -1466,9 +1538,16 @@ class Proxy:
             usage = UsageReader()
             whole = b"" if "json" in resp.headers.get("content-type", "") else None
             broken = ""
+            watch = ReplyWatch(self._gate, model)
             try:
                 try:
                     async for chunk in resp.aiter_bytes():     # decoded here: Claude Code gets plain bytes
+                        why = watch.why()
+                        if why:
+                            broken = why
+                            if "event-stream" in resp.headers.get("content-type", ""):
+                                yield stream_stopped(why, watch.retry)
+                            break
                         n += len(chunk)
                         if whole is None:
                             usage.feed(chunk)

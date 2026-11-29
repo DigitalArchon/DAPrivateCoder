@@ -794,3 +794,123 @@ async def test_the_search_server_reads_its_key_off_its_loop():
     server = search.SearchServer("zero-retention", "https://nano-gpt.com/api/v1", key=slowly, names=[])
     (text, failed), ticks = await ticking_while(server.search({"query": "python asyncio timeout"}))
     assert failed and "no NanoGPT API key" in text and ticks >= 10
+
+
+# ---------------------------------------------------------------------- a reply on its way
+
+class SlowModel:
+    """A model that answers a word every 50 ms for 5 s: stands in for the sealed client (test_proxy.FakePrivate's
+    `factory`), and says whether its stream was closed."""
+
+    def __init__(self):
+        self.closed = False
+
+    def factory(self, base_url, key, enclave):
+        return self
+
+    def stream(self, model, messages, tools=None, params=None):
+        async def go():
+            import asyncio
+            try:
+                for _ in range(100):
+                    yield "text", "word "
+                    await asyncio.sleep(0.05)
+                yield "done", None
+            finally:
+                self.closed = True
+        return go()
+
+
+class SlowStream(__import__("httpx").AsyncByteStream):
+    """A provider's Anthropic stream that pings every 50 ms for 5 s."""
+
+    def __init__(self):
+        self.closed = False
+
+    async def __aiter__(self):
+        import asyncio
+        yield b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":7}}}\n\n'
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            yield b'event: ping\ndata: {"type": "ping"}\n\n'
+
+    async def aclose(self):
+        self.closed = True
+
+
+@pytest.fixture
+def watching(monkeypatch):
+    from daprivatecoder import proxy
+    monkeypatch.setattr(proxy, "GATE_EVERY_SECONDS", 0.05, raising=False)
+    return proxy
+
+
+async def test_a_reply_under_way_stops_once_da_private_coder_is_closed(watching, tmp_path):
+    """The gate was asked only as each request began: Quit, or the editor switched off, and a reply under way went
+    on to its end, billed (until Nov 2026). It stops at once now, saying why, and the request to the model with it."""
+    import asyncio
+
+    from daprivatecoder.usagelog import UsageLog, read
+    from test_proxy import call, make, message, parse
+    slow = SlowModel()
+    p, _ = make(fake=slow, log=UsageLog(tmp_path / "requests.log", "s1"))
+    closed = {"why": ""}
+    p._gate = lambda: closed["why"]
+
+    async def quit_soon():
+        await asyncio.sleep(0.4)
+        closed["why"] = "DA Private Coder is closed, so nothing was sent. Open it to go on with this conversation."
+    started = time.monotonic()
+    answer, _ = await asyncio.gather(call(p, "POST", "/v1/messages", message("private/glm-5-3")), quit_soon())
+    assert time.monotonic() - started < 2
+    name, last = parse(answer.content)[-1]
+    assert name == "error" and last["error"]["type"] == "permission_error"
+    assert last["error"]["message"] == "The reply was stopped there: " + closed["why"] and slow.closed
+    [rec] = [r for r in read(tmp_path / "requests.log") if r["kind"] == "request"]
+    assert rec["status"] == 502 and rec["error"].startswith("The reply was stopped there: DA Private Coder is closed")
+
+
+async def test_a_reply_passed_on_stops_once_da_private_coder_is_closed(watching):
+    import asyncio
+
+    import httpx
+
+    from test_proxy import NANO, call, make, message, parse
+    upstream = SlowStream()
+    p, _ = make(NANO, handler=lambda request: httpx.Response(200, stream=upstream,
+                                                             headers={"content-type": "text/event-stream"}))
+    closed = {"why": ""}
+    p._gate = lambda: closed["why"]
+
+    async def switch_off_soon():
+        await asyncio.sleep(0.4)
+        closed["why"] = "DA Private Coder was switched off for VSCodium (Back to normal), so nothing was sent."
+    started = time.monotonic()
+    answer, _ = await asyncio.gather(call(p, "POST", "/v1/messages", message("anthropic/claude-opus-5.5")),
+                                     switch_off_soon())
+    assert time.monotonic() - started < 2 and upstream.closed
+    name, last = parse(answer.content)[-1]
+    assert name == "error" and last["error"]["message"].startswith("The reply was stopped there: DA Private Coder was "
+                                                                   "switched off for VSCodium")
+
+
+async def test_a_reply_is_given_a_limit_in_all_whatever_keeps_it_alive(watching, monkeypatch):
+    """The provider's timeouts are each read's (600 s in the proxy, 300 s in Private Mode), which a stream's
+    keep-alives start again: a reply that never ended was waited on for good (until Nov 2026)."""
+    from test_proxy import call, make, message, parse
+    monkeypatch.setattr(watching, "REPLY_SECONDS", 0.3, raising=False)
+    slow = SlowModel()
+    p, _ = make(fake=slow)
+    started = time.monotonic()
+    answer = await call(p, "POST", "/v1/messages", message("private/glm-5-3"))
+    assert time.monotonic() - started < 2 and slow.closed
+    name, last = parse(answer.content)[-1]
+    assert name == "error" and last["error"]["type"] == "api_error"
+    assert last["error"]["message"] == "private/glm-5-3's reply took longer than 0.3 seconds, so it was stopped there. " \
+                                       "Asking again may work."
+    # and one that isn't streamed
+    slow = SlowModel()
+    p, _ = make(fake=slow)
+    answer = await call(p, "POST", "/v1/messages", message("private/glm-5-3", stream=False))
+    assert answer.status_code == 502 and "took longer than 0.3 seconds" in answer.json()["error"]["message"]
+    assert slow.closed
