@@ -109,7 +109,6 @@ class Desktop:
         one GTK hasn't opened within OPEN_SECONDS is given up and never opened late."""
         from gi.repository import GLib, Gtk
 
-        from . import shares
         if start:
             try:
                 is_dir, _ = shares.look(start, START_SECONDS)
