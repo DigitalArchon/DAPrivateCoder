@@ -43,6 +43,9 @@ MODES = ("zero-retention", "best", "off")
 ZERO_RETENTION = websearch.ZDR_FALLBACK
 BEST = {"answer": "perplexity", "links": "kagi"}
 MAX_SEARCHES = 40                          # a search costs money: a runaway session stops here
+# once Claude Code has gone (its end of stdin closed), a search still on its way is given this long to come back and be
+# logged with its cost, then let go of
+END_SECONDS = 10
 SERVER = "daprivatecoder"
 TOOL = "web_search"
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -256,4 +259,7 @@ async def serve_stdio(server: SearchServer) -> None:
             running.add(task)
             task.add_done_callback(running.discard)
     if running:
-        await asyncio.gather(*running, return_exceptions=True)
+        # nobody to answer now: they were waited for as long as each took (until Nov 2026)
+        _, late = await asyncio.wait(running, timeout=END_SECONDS)
+        for task in late:
+            task.cancel()

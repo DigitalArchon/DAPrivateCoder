@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import leaving, recentguard
+from . import leaving, recentguard, shares
 from .hostenv import HOST_TYPELIB_DIRS, open_url, set_for_self
 
 NAME = "DA Private Coder"
@@ -206,7 +206,12 @@ def desktop_id() -> str:
                         continue
                 else:
                     continue
-                if os.path.realpath(os.path.expanduser(program)) == target:
+                program = os.path.expanduser(program)
+                # a program on a network share isn't looked up on its disk (it is the AppImage only where that is
+                # one too): one whose share had gone held DA Private Coder before its window opened (until Nov 2026)
+                if os.path.isabs(program) and shares.remote(program) and not shares.remote(target):
+                    continue
+                if os.path.realpath(program) == target:
                     return str(f.relative_to(apps))[:-len(".desktop")].replace("/", "-")
     return DESKTOP_ID
 

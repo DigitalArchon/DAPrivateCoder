@@ -980,3 +980,78 @@ console.log(JSON.stringify(["/api/state", "/api/open", "/api/check", "/api/model
   .map(answerMs)));
 """
     assert node(limits) == [60000, 60000, 240000, 90000, 0]
+
+
+# ---------------------------------------------------------------------- more of the same kind
+
+async def test_the_pages_looks_share_one_still_on_its_way(monkeypatch):
+    """However long a look at what is set up takes, the page's next ones share it rather than each taking a worker of
+    the server's (they ran out, until Nov 2026)."""
+    import asyncio
+
+    import httpx
+
+    from daprivatecoder import manager
+    from daprivatecoder.server import create_app
+    looked, answer = [], threading.Event()
+
+    def state(self):
+        looked.append(1)
+        answer.wait(10)
+        return {"version": "x"}
+    monkeypatch.setattr(manager.Manager, "state", state)
+    app = create_app("t" * 40, manager.Manager())
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
+            looks = [asyncio.create_task(c.get("/api/state", headers={"X-Token": "t" * 40})) for _ in range(3)]
+            await asyncio.sleep(0.3)
+            answer.set()
+            answers = await asyncio.wait_for(asyncio.gather(*looks), 5)
+        assert looked == [1] and all(a.json() == {"version": "x"} for a in answers)
+    finally:
+        answer.set()
+
+
+def test_the_windows_name_isnt_looked_up_on_a_share(monkeypatch, tmp_path):
+    """Before its window opened, DA Private Coder looked up the real path of every desktop entry's program, one on a
+    share that had gone too, which held it there (until Nov 2026)."""
+    import os
+
+    from daprivatecoder import app
+    apps = tmp_path / "data" / "applications"
+    apps.mkdir(parents=True)
+    image = tmp_path / "DAPrivateCoder.AppImage"
+    image.write_text("")
+    (apps / "nas-tool.desktop").write_text("[Desktop Entry]\nExec=/mnt/nas/tools/tool --flag\n")
+    (apps / "daprivatecoder-gearlever.desktop").write_text(f"[Desktop Entry]\nExec={image} %U\n")
+    monkeypatch.setenv("APPIMAGE", str(image))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_DATA_DIRS", str(tmp_path / "none"))
+    monkeypatch.setattr(app.shares, "remote", lambda path, mountinfo=None: str(path).startswith("/mnt/nas"),
+                        raising=False)
+    looked: list = []
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: looked.append(str(p)) or real(p, *a, **k))
+    assert app.desktop_id() == "daprivatecoder-gearlever"
+    assert not [p for p in looked if p.startswith("/mnt/nas")], looked
+
+
+def test_the_search_server_ends_once_claude_code_has_gone_whatever_a_search_waits_on(tmp_path):
+    import subprocess
+    import sys
+    script = f"""\
+import asyncio, sys
+sys.path[:0] = [{SRC!r}]
+from daprivatecoder import leaving, search
+search.END_SECONDS = 0.3
+
+class Searching(search.SearchServer):
+    async def handle(self, msg):
+        await asyncio.sleep(600)              # a search whose provider never answers
+leaving.run(search.serve_stdio(Searching("zero-retention", "https://nano-gpt.com/api/v1", key=lambda: "k")))
+print("ended", flush=True)
+"""
+    started = time.monotonic()
+    done = subprocess.run([sys.executable, "-c", script], input='{"jsonrpc": "2.0", "id": 1, "method": "tools/call"}\n',
+                          capture_output=True, text=True, timeout=30)
+    assert time.monotonic() - started < 10 and done.stdout.strip() == "ended", done.stderr

@@ -8,6 +8,7 @@ page exchanges once for the token (POST /api/launch), as DA Vibe Manager's windo
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import os
 import secrets
@@ -132,8 +133,16 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
             return JSONResponse(result if result is not None else {"ok": True}, headers=HEADERS)
         return endpoint
 
+    looking: dict = {}
+
     async def state(request, body):
-        return await in_thread(manager.state)
+        # the page's look at what is set up, one at a time: a look still on its way (behind something that doesn't
+        # answer) is shared by the next, never another worker of the server's for each (they ran out, until Nov 2026).
+        # A change's own state after it (below) is always its own, read after the change
+        task = looking.get("task")
+        if task is None or task.done():
+            task = looking["task"] = asyncio.ensure_future(in_thread(manager.state))
+        return await asyncio.shield(task)
 
     async def key(request, body):
         provider = str(body.get("provider") or "nanogpt")
