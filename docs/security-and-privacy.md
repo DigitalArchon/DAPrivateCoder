@@ -258,7 +258,9 @@ as usual (plain `claude`, or a folder not chosen for DA Private Coder) is Anthro
   kept in your system's keyring (GNOME Keyring or KWallet), never in a file. Without a secure
   keyring the app keeps no key at all, rather than one in a plain file, and says what to install.
   Once read, a key is kept in memory while that part of the app runs, so that a keyring that locks
-  itself again doesn't stop a session. A key goes only to its own provider, with your requests:
+  itself again doesn't stop a session. A keyring that hasn't answered in two seconds (locked, its
+  password prompt shown to no one) is taken as locked: nothing waits on it, what needs a key says
+  so, and once you unlock it, it is asked again. A key goes only to its own provider, with your requests:
   the session's proxy adds it on the way out, and Claude Code never has it. And only to the address
   it was stored for: beside each key the keyring keeps the scheme, host and port it was stored for,
   and an address edited since to another (NanoGPT's `base_url` changed in the settings file, a
@@ -316,9 +318,14 @@ starts with it on 127.0.0.1 and which ends with it:
 - **Only while DA Private Coder is open.** Before each request the proxy asks whether it may: the
   app holds a lock while it is open, which ends with it however it ends, and a session your editor
   started also reads the editor's switch and its folder's choice. Closed, or switched off, the next
-  request is refused, saying so, and nothing is sent. A request already under way when you quit
-  finishes, its reply's check included. The session's web search asks the same before each search
-  ([below](#web-searches-and-the-pages-claude-code-reads)).
+  request is refused, saying so, and nothing is sent. A reply already under way is asked about
+  again, every second as it passes, and stopped there once the app is closed or the switch is off,
+  its request to the model with it, saying why. The session's web search asks the same before each
+  search ([below](#web-searches-and-the-pages-claude-code-reads)).
+- **Nothing waits for good.** A reply is given an hour in all (a provider's timeouts are each
+  read's, which a stream's keep-alives would start again), NanoGPT Private Mode's attestation three
+  minutes, and the keyring two seconds; once its Claude Code has gone, the proxy ends at once,
+  whatever it still waits on, and its session's files go with it.
 - **Nothing kept of what was said.** Each request is logged with its model, how it was sent,
   status, tokens, cost and timing, and for a TEE model what its reply's check found; never its
   content.
@@ -359,8 +366,9 @@ enclaves, and are end-to-end encrypted:
   request once the attestation is five minutes old (on a clock that counts while the computer
   sleeps), or when the enclave says its key changed, the app checks the enclave's attestation
   ([Tinfoil, Sigstore and GitHub](#tinfoil-sigstore-and-github-private-models)). One that doesn't
-  hold refuses the request: nothing is sent. The app says when the enclave runs an older release
-  than the latest (it is still verified).
+  hold refuses the request: nothing is sent, nor is anything sent while one isn't done within three
+  minutes (asking again may work). The app says when the enclave runs an older release than the
+  latest (it is still verified).
 - **Sealed on this computer.** Each request is sealed (EHBP: HPKE X25519 and AES-GCM) to the key the
   attestation proved only the enclave holds, and the reply comes back sealed the same way. NanoGPT
   relays what it can't read: your account, the model, when, how much and what it costs.
@@ -631,6 +639,13 @@ a web browser is opened on a one-time code instead, which the page exchanges for
 within two minutes, and only for a program of yours. The page then takes it out of the address bar.
 The window's answers are never cached. A link or file dropped on the window doesn't load in its
 place.
+
+Nothing the window does waits for good, nor holds up the rest: a folder you give it (to open, or to
+choose for your editor, or the one the folder chooser starts in) is looked at by a process of its
+own, and one on a network share that hasn't answered in ten seconds is said to be gone; a keyring
+that hasn't answered in two is taken as locked; each check in **Enclave checks** has a **Stop** and
+is given three and a half minutes; and **Quit** ends the app at once, whatever it is still waiting
+on, its sessions stopping at their next request, or where their reply is.
 
 ## What is kept on this computer
 

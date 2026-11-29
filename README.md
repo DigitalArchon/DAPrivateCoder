@@ -131,7 +131,13 @@ launching it again), and **Quit**, in its menu or at the bottom of the window, c
 tray (GNOME without the AppIndicator extension, say), closing the window quits.
 
 Once it has quit, every session on it stops at its next request, saying "DA Private Coder is closed,
-so nothing was sent"; opened again, each goes on where it was. `claude-private` in a terminal doesn't
+so nothing was sent", and a reply already under way stops where it is; opened again, each goes on
+where it was. **Quit** ends it at once, whatever it is still waiting on.
+
+Nothing in it waits for good: a keyring that hasn't answered in two seconds (locked, its password
+prompt unseen) is taken as locked, and asked again once you unlock it; a folder on a network share
+that hasn't answered in ten seconds is said to be gone, holding up nothing else; and each check in
+**Enclave checks** has a **Stop**. `claude-private` in a terminal doesn't
 start at all while it's closed, and the editor's Claude Code in a folder chosen for it says so in the
 conversation. Nothing reaches NanoGPT without it open.
 
