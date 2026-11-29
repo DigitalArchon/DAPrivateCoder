@@ -366,6 +366,18 @@ def test_quitting_ends_the_wait_for_a_chooser_left_open(chooser):
     StandInDialog.made[0].answer.set()
 
 
+def test_a_folder_its_share_still_answers_from_cache_is_asked_of_the_server_too(tmp_path, monkeypatch):
+    """Right after a share has gone, its client answers isdir and realpath from what it has cached: a CIFS folder
+    looked at shortly before read as there (seen in the lab), and the folder chooser was then started in it. statvfs
+    always goes to the server, and waits while it is gone: here a statvfs that never answers, on a folder that is."""
+    from daprivatecoder import shares
+    monkeypatch.setattr(shares, "_LOOK", "import os, time\nos.statvfs = lambda path: time.sleep(60)\n" + shares._LOOK)
+    started = time.monotonic()
+    with pytest.raises(shares.Gone):
+        shares.look(str(tmp_path), timeout=1)
+    assert time.monotonic() - started < 5
+
+
 # ---------------------------------------------------------------------- quitting
 
 SRC = str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src")

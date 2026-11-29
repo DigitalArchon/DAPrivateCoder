@@ -28,11 +28,21 @@ END_SECONDS = 2.0
 _REMOTE = {"cifs", "smb3", "smbfs", "nfs", "nfs4", "9p", "ceph", "glusterfs", "afs", "davfs", "ncpfs", "autofs",
            "fuse", "sshfs"}
 
-# the look itself, in a Python of its own: whether the path is a folder, and its real path
+# the look itself, in a Python of its own: whether the path is a folder, and its real path. A folder is also asked
+# statvfs, which goes to the share's server itself: right after a share has gone, its client answers isdir and
+# realpath from what it has cached (a CIFS folder looked at shortly before still answered, seen in the lab), and
+# statvfs waits while the server is gone, so the look is ended as it should be (a finding of DA Privacy Kit's lab
+# checks, Nov 2026). On a local disk it answers at once; an error from it is no answer about the folder.
 _LOOK = """\
 import json, os, sys
 path = sys.argv[1]
-print(json.dumps([os.path.isdir(path), os.path.realpath(path)]))
+is_dir, real = os.path.isdir(path), os.path.realpath(path)
+if is_dir:
+    try:
+        os.statvfs(real)
+    except OSError:
+        pass
+print(json.dumps([is_dir, real]))
 """
 
 
