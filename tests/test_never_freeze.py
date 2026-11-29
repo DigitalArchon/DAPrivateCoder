@@ -534,3 +534,56 @@ print("not ended", flush=True)
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30)
     assert time.monotonic() - started < 10
     assert done.returncode == 3 and done.stdout.splitlines() == ["done 0", "exit handlers ran"], done.stderr
+
+
+# ---------------------------------------------------------------------- the tray
+
+def test_the_first_close_to_the_tray_doesnt_wait_on_the_notification_service(monkeypatch):
+    """libnotify asks the desktop's notification service over D-Bus and waits for its answer: on the GTK main thread
+    (the window's close), a service that didn't answer froze the window (until Nov 2026)."""
+    from types import SimpleNamespace
+
+    from daprivatecoder import app, tray
+    shown: list = []
+
+    def notify(title, body):
+        time.sleep(2)
+        shown.append(threading.current_thread().name)
+        return True
+    monkeypatch.setattr(tray, "notify", notify)
+    desktop = app.Desktop()
+    desktop.window = SimpleNamespace(hide=lambda: None)
+    desktop.tray = SimpleNamespace(available=True)
+    assert waited(desktop.hide) < 0.3 and not desktop.visible
+    for _ in range(300):
+        if shown:
+            break
+        time.sleep(0.01)
+    assert shown == ["notification"]
+
+
+def test_the_tray_is_made_on_the_gtk_main_thread(monkeypatch):
+    """pywebview calls on_started on a thread of its own, and the tray (GTK's widgets, its menu) was made there,
+    against GTK's rule and tray.py's own word (until Nov 2026)."""
+    import inspect
+
+    gi = pytest.importorskip("gi")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib
+
+    from daprivatecoder import app, tray
+    made: list = []
+    monkeypatch.setattr(tray, "Tray", lambda **kw: made.append(threading.current_thread().name) or
+                        type("T", (), {"available": True})())
+    handed: list = []
+    monkeypatch.setattr(GLib, "idle_add", lambda fn, *a: handed.append(fn) or 0)
+    desktop = app.Desktop()
+    told: list = []
+    started = threading.Thread(target=lambda: desktop.make_tray(lambda: None, lambda: told.append(1)),
+                               name="on_started")
+    started.start()
+    started.join()
+    assert made == [] and len(handed) == 1           # nothing of it made on pywebview's thread
+    handed[0]()                                      # the GTK main loop runs it
+    assert made == [threading.current_thread().name] and told == [1] and desktop.has_tray
+    assert "desktop.make_tray(" in inspect.getsource(app.main) and "tray_mod.Tray(" not in inspect.getsource(app.main)

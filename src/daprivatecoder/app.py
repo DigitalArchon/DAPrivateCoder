@@ -69,7 +69,10 @@ class Desktop:
 
     def hide(self) -> None:
         """To the tray (on the GTK main thread). The first time, a notification says what it means: the
-        sessions on DA Private Coder go on, which a closed window would otherwise suggest they don't."""
+        sessions on DA Private Coder go on, which a closed window would otherwise suggest they don't. It is
+        shown from a thread of its own: libnotify asks the desktop's notification service over D-Bus and waits
+        for its answer, which on the GTK main thread froze the window while the service didn't answer (until
+        Nov 2026)."""
         if self.window is None or not self.has_tray:
             return
         self.window.hide()
@@ -77,8 +80,25 @@ class Desktop:
         if not self._told:
             self._told = True
             from .tray import notify
-            notify("DA Private Coder is still running in the tray",
-                   "Sessions using it keep working. To stop them, choose Quit from its tray icon.")
+            threading.Thread(target=notify, args=(
+                "DA Private Coder is still running in the tray",
+                "Sessions using it keep working. To stop them, choose Quit from its tray icon."),
+                daemon=True, name="notification").start()
+
+    def make_tray(self, on_quit, then=None) -> None:
+        """The tray icon, made on the GTK main thread as tray.py's Tray must be (from pywebview's on_started, on a
+        thread of its own: it was made there, against GTK's rule, until Nov 2026); `then` is told once it is."""
+        from gi.repository import GLib
+
+        def make():
+            from .tray import Tray
+            try:
+                self.tray = Tray(on_open=self.show, on_quit=on_quit)
+            finally:
+                if then is not None:
+                    then()
+            return False
+        GLib.idle_add(make)
 
     def choose_folder(self, start: str = "") -> str:
         """The folder the user picks ("" if they cancel, or DA Private Coder quits meanwhile). Blocks until they do
@@ -402,8 +422,9 @@ def main(argv: list[str] | None = None) -> None:
                 return "window"
 
             def on_started():
-                desktop.tray = tray_mod.Tray(on_open=desktop.show, on_quit=quit_all)
-                manager.tray = desktop.has_tray
+                def made() -> None:
+                    manager.tray = desktop.has_tray
+                desktop.make_tray(quit_all, made)
                 shown["show"] = show_window
 
                 def close(*_):
