@@ -471,8 +471,12 @@ def test_a_signal_ends_the_app_in_the_browser_even_when_its_server_is_held_up(tm
     try:
         assert url, proc.stderr.read() if proc.poll() is not None else "no address printed"
         base, token = re.match(r"(.*)/#t=(.*)", url).groups()
-        threading.Thread(target=lambda: httpx.post(f"{base}/api/check", json={"stop": True},
-                                                   headers={"X-Token": token}, timeout=60), daemon=True).start()
+        def held_up():
+            try:
+                httpx.post(f"{base}/api/check", json={"stop": True}, headers={"X-Token": token}, timeout=60)
+            except httpx.HTTPError:
+                pass                                       # the app ended under it, as it should
+        threading.Thread(target=held_up, daemon=True).start()
         time.sleep(0.5)
         started = time.monotonic()
         for _ in range(signals):
