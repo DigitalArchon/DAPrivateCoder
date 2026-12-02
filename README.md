@@ -194,7 +194,9 @@ time, even from the cache: at 1M, about $0.30 a GLM-5.3 request. The window says
 profile holds less than the size chosen.
 
 Each model's reasoning shows as Claude Code shows Claude's thinking (collapsed in the editor; Ctrl+O
-in a terminal), unless Claude Code's thinking is off; the model still reasons then, at its effort. As
+in a terminal), unless Claude Code's thinking is off. With it off, a private model reasons as little as
+it can: GLM-5.3 and Kimi K3.1 Pro, which always reason, at low; DeepSeek V4.1 Flash and Gemma not at
+all. A TEE or standard model still reasons then, at its effort. As
 with Claude, what Claude Code sends back of it goes to the model with the rest of the conversation.
 A provider that won't take it back is asked again without it, from then on (the log says so). It
 never goes to a Claude model: Anthropic's API takes only its own thinking.

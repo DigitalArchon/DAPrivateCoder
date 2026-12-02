@@ -217,6 +217,23 @@ def effort_of(data: dict, default: str) -> str:
     return asked if asked in LEVELS else default
 
 
+def thinking_off(data: dict) -> bool:
+    """Whether Claude Code's thinking is off for a request: it sends no `thinking` then (2.1.331; an older one sent
+    {"type": "disabled"}), where it sends {"type": "adaptive"} with it on, as it is by default."""
+    thinking = data.get("thinking")
+    return thinking is None or (isinstance(thinking, dict) and thinking.get("type") == "disabled")
+
+
+def chose_no_thinking(data: dict) -> bool:
+    """Whether the user switched Claude Code's thinking off (the editor's Thinking switch, Tab or /config in a
+    terminal): a request of the session's own (its tools, and Claude Code's effort) with thinking off. Claude Code
+    turns it off by itself for its helpers' requests (auto mode's check of an action: no tools, no effort of its own),
+    which take their own effort as before (measured with 2.1.331, Dec 2026)."""
+    config = data.get("output_config")
+    return (thinking_off(data) and bool(data.get("tools")) and isinstance(config, dict)
+            and isinstance(config.get("effort"), str) and not is_auto_mode_check(data))
+
+
 # how auto mode's check of an action begins (Claude Code 2.1.322): its system prompt, a request of its own, no tools
 AUTO_MODE_CHECK = "You are a security monitor for autonomous AI coding agents"
 
@@ -236,8 +253,7 @@ def is_auto_mode_check(data: dict) -> bool:
 def effort_for(asked: str, takes) -> str:
     """The effort a model that takes `takes` (None: not known) is sent for `asked`: itself if it takes
     it, else the nearest it does, the higher of two as near (medium as high where there's no medium,
-    xhigh as max). Never "none" or "minimal": Claude Code doesn't ask for them (and GLM with its
-    thinking off reasons all the more, in its answer)."""
+    xhigh as max). "none" (a private model's, for the user's thinking off: chose_no_thinking) goes as it is."""
     choices = [e for e in (takes or ()) if e in LEVELS]
     if not choices or asked in choices or asked not in LEVELS:
         return asked
@@ -1372,13 +1388,19 @@ class Proxy:
             raise Refused(400, not_messages(model), "invalid_request_error") from e
         checking = is_auto_mode_check(data)
         wanted = effort_of(data, self.profile.check_effort if checking else self.profile.reasoning)
+        if chose_no_thinking(data) and self.privacy(model).service == privacy.NANOGPT_PRIVATE:
+            # the user's thinking off: none, which the sealing client's shaping takes for each family (GLM and Kimi,
+            # which always reason, as low; DeepSeek and Gemma not reasoning). Until Dec 2026 it ran at the session's
+            # effort all the same, its reasoning only hidden
+            wanted = "none"
         effort = await self._effort(model, tier, wanted)
         params = with_effort(params, effort)
         route = self.profile.routes.get(model) if tier == "standard" else None
         params.update(routes.body(self.provider, route))      # which of the provider's hosts runs it, if chosen
         estimate = estimate_tokens(data)
-        # the model's reasoning is shown as Claude Code shows Claude's, unless its thinking is off
-        show = not (isinstance(data.get("thinking"), dict) and data["thinking"].get("type") == "disabled")
+        # the model's reasoning is shown as Claude Code shows Claude's, unless its thinking is off (until Dec 2026 only a
+        # {"type": "disabled"} hid it, which Claude Code 2.1.331 no longer sends: it leaves `thinking` out)
+        show = not thinking_off(data)
         rec = {"path": path, "model": model, "asked_for": asked if asked and asked.strip().lower() != model.lower() else "",
                "sealed": self.privacy(model).sealed, "tier": tier, "provider": self._provider_of(model),
                **self._service_field(model), "sees": native,

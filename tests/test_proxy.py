@@ -822,16 +822,52 @@ THOUGHT = {"role": "assistant", "content": [{"type": "thinking", "thinking": "Ea
                                             {"type": "text", "text": "Earlier answer."}]}
 
 
+# what Claude Code 2.1.331 sends with its thinking on, as it is by default (measured against a stand-in, Dec 2026)
+ON = {"type": "adaptive"}
+BASH = {"name": "Bash", "description": "Run a command.", "input_schema": {"type": "object"}}
+
+
+async def test_thinking_switched_off_is_a_private_models_effort_none():
+    """Measured with Claude Code 2.1.331 (Dec 2026): a session's requests carry thinking {"type": "adaptive"} and
+    its effort; with the user's thinking off (the editor's switch, alwaysThinkingEnabled false), the same without
+    `thinking`. A private model is then sent none, which its family's shaping takes (GLM and Kimi as low, DeepSeek
+    and Gemma not reasoning). Claude Code's own requests without thinking (auto mode's checks: no tools, no
+    effort) keep their effort, and a TEE or standard model is never sent none."""
+    from dataclasses import replace
+
+    p, fake = make()
+    session = {"tools": [BASH], "output_config": {"effort": "medium"}}
+    for model in ("private/glm-5-3", "private/kimi-k3-1-pro", "private/deepseek-v4-1-flash"):
+        await call(p, "POST", "/v1/messages", message(model, thinking=ON, **session))
+        assert fake.calls[-1][3]["reasoning_effort"] == "medium", model
+        await call(p, "POST", "/v1/messages", message(model, **session))
+        assert fake.calls[-1][3]["reasoning_effort"] == "none", model
+        await call(p, "POST", "/v1/messages", message(model, thinking={"type": "disabled"}, **session))
+        assert fake.calls[-1][3]["reasoning_effort"] == "none", model
+    check = message("private/glm-5-3", stream=False, system="You are a security monitor for autonomous AI coding agents.")
+    p2, fake2 = make(replace(PRIVATE, reasoning="low", check_effort="high"))
+    await call(p2, "POST", "/v1/messages", check)
+    assert fake2.calls[-1][3]["reasoning_effort"] == "high"            # a check: its own effort, not none
+    await call(p2, "POST", "/v1/messages", message("private/glm-5-3"))
+    assert fake2.calls[-1][3]["reasoning_effort"] == "low"             # no tools, no effort: the profile's
+    plain = FakePlain()
+    p3, _ = make(TRANSLATED, plain=plain, **on_openrouter())
+    await call(p3, "POST", "/v1/messages", message(TRANSLATED.model, **session))
+    assert plain.calls[-1][3].get("reasoning_effort") != "none"
+
+
 async def test_the_models_reasoning_is_shown_and_handed_back_as_claude_codes_is():
     """As with Claude: the reasoning shows as Claude Code's thinking (not when its thinking is off), and
     what Claude Code sends back of it reaches the model with the conversation."""
     p, fake = make(fake=Reasons())
-    r = await call(p, "POST", "/v1/messages", message("private/glm-5-3"))
+    r = await call(p, "POST", "/v1/messages", message("private/glm-5-3", thinking=ON))
     blocks = [d["content_block"]["type"] for n, d in parse(r.content) if n == "content_block_start"]
     assert blocks == ["thinking", "text"]
-    r = await call(p, "POST", "/v1/messages", message("private/glm-5-3", thinking={"type": "disabled"}))
-    assert [d["content_block"]["type"] for n, d in parse(r.content) if n == "content_block_start"] == ["text"]
-    body = message("private/glm-5-3", stream=False)
+    # off: Claude Code 2.1.331 leaves `thinking` out, an older one said {"type": "disabled"}
+    for off in ({}, {"thinking": {"type": "disabled"}}):
+        r = await call(p, "POST", "/v1/messages", message("private/glm-5-3", **off))
+        assert [d["content_block"]["type"] for n, d in parse(r.content) if n == "content_block_start"] == ["text"]
+    body = message("private/glm-5-3", stream=False, thinking=ON)
     body["messages"] = [{"role": "user", "content": "first"}, THOUGHT, {"role": "user", "content": "next"}]
     reply = (await call(p, "POST", "/v1/messages", body)).json()
     assert reply["content"][0] == {"type": "thinking", "thinking": "Let me think.", "signature": bridge.SIGNATURE}
