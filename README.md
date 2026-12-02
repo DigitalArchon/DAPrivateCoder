@@ -171,9 +171,10 @@ cache, at the cached price. **Usage** in the window shows each request's tokens 
 Claude Code's own `/cost`: it doesn't know these models' prices.
 
 **Effort** in the window (`reasoning` in the file) is how hard the models think as each session
-starts: low, medium, high or max; low by default. In a test of GLM-5.3 on four coding tasks (November
-2026, each twice at each level, scored by tests the model never saw), low and high passed every test,
-and high took about four times as long. In a session, Claude Code's own effort
+starts: low, medium, high or max; medium by default for Private sessions, low for TEE and Standard
+ones. In a test of GLM-5.3 on four coding tasks (November 2026, each twice at each level, scored by
+tests the model never saw), low and high passed every test, and high took about four times as long. A
+settings file keeps the effort it names. In a session, Claude Code's own effort
 changes it: the Effort control of the editor's Claude Code, or `/effort` (and `--effort`) in a
 terminal. The model runs at the level Claude Code shows, or
 the nearest it takes, the higher of two as near: the private models take only low, high and max, so

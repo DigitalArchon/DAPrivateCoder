@@ -14,8 +14,9 @@ def test_the_defaults_are_written_on_first_use_and_read_back():
     assert cfg.path == config.config_path() and cfg.path.read_text() == config.DEFAULT_TEXT
     private, tee, standard = cfg.profile("private"), cfg.profile("tee"), cfg.profile("standard")
     assert private.private and private.models == ("private/glm-5-3", "private/kimi-k3-1-pro", "private/deepseek-v4-1-flash")
-    # low: high took about four times as long for the same result (a live test of GLM-5.3, Nov 2026)
-    assert private.vision_model == "private/deepseek-v4-1-flash" and private.reasoning == "low"
+    # a private session reasons at medium (the author, Dec 2026: coding wants medium or high); TEE and standard ones
+    # at low: high took about four times as long for the same result (a live test of GLM-5.3, Nov 2026)
+    assert private.vision_model == "private/deepseek-v4-1-flash" and private.reasoning == "medium"
     assert {p.reasoning for p in (tee, standard)} == {p.check_effort for p in (private, tee, standard)} == {"low"}
     assert tee.kind == "tee" and tee.models == ("TEE/glm-5.3", "TEE/kimi-k3", "TEE/glm-5.3-flash")
     assert not standard.private and standard.model == "z-ai/glm-5.3" and standard.provider == "nanogpt"
@@ -31,6 +32,11 @@ def test_a_private_profile_takes_private_models_only():
     p = parse('[profiles.p]\nprivate = true\nmodel = " Private/GLM-5-3 "\n').profile("p")
     assert p.model == p.opus_model == p.fast_model == "private/glm-5-3"     # the others default to the model
     assert p.models == ("private/glm-5-3",)
+    # an effort the file doesn't name: its kind's default, a private profile's medium and another's low; one it
+    # names is kept (a settings file is never changed for another default)
+    assert p.reasoning == "medium" and p.check_effort == "low"
+    assert parse('[profiles.s]\nmodel = "z-ai/glm-5.3"\n').profile("s").reasoning == "low"
+    assert parse('[profiles.p]\nprivate = true\nmodel = "private/glm-5-3"\nreasoning = "low"\n').profile("p").reasoning == "low"
 
 
 def test_mistakes_in_the_file_are_said_plainly():

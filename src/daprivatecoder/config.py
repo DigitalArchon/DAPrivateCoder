@@ -137,8 +137,9 @@ class Profile:
     opus_model: str
     fast_model: str
     vision_model: str = ""
-    # how hard the models reason as a session starts: low by default, since high took about four times as long for
-    # the same result in a live test of GLM-5.3 (Nov 2026: four coding tasks, every hidden test passed at both)
+    # how hard the models reason as a session starts: medium for a private profile (the author, Dec 2026: coding
+    # wants medium or high), low for the others, since high took about four times as long for the same result in a
+    # live test of GLM-5.3 through NanoGPT (Nov 2026: four coding tasks, every hidden test passed at both)
     reasoning: str = "low"
     web_search: str = "off"
     provider: str = "nanogpt"       # where its models are (providers.py): a standard profile's any one
@@ -199,7 +200,7 @@ DEFAULTS = Config(profiles={
     # keeps the model it names, never changed for another: one naming private/kimi-k3 is told it's no longer
     # offered (the window's Models, `daprivatecoder check`, and a session's refusal: private_mode.ModelRetired)
     "private": Profile("private", "private", "private/glm-5-3", "private/kimi-k3-1-pro", "private/deepseek-v4-1-flash",
-                       "private/deepseek-v4-1-flash", "low", "zero-retention"),
+                       "private/deepseek-v4-1-flash", "medium", "zero-retention"),
     "tee": Profile("tee", "tee", "TEE/glm-5.3", "TEE/kimi-k3", "TEE/glm-5.3-flash", "TEE/glm-5.3-flash", "low",
                    "zero-retention"),
     "standard": Profile("standard", "standard", "z-ai/glm-5.3", "moonshotai/kimi-k3", "z-ai/glm-5.3-flash",
@@ -454,7 +455,8 @@ def _profile(name: str, table: dict, where: str, settings_url: str = NANOGPT_BAS
     opus = _text(table, "opus_model", where) or model
     fast = _text(table, "fast_model", where) or model
     vision = _text(table, "vision_model", where)
-    reasoning = _text(table, "reasoning", where, "low").lower()
+    # a file that names none: the default of its kind (a private profile's medium; until Dec 2026, low for all)
+    reasoning = _text(table, "reasoning", where, "medium" if kind == "private" else "low").lower()
     if reasoning not in REASONING:
         raise ConfigError(f"{where}: reasoning must be one of {', '.join(REASONING)} (not {reasoning!r}).")
     check_effort = _text(table, "check_effort", where, "low").lower()
