@@ -523,7 +523,7 @@ requires-dist = [
     { name = "pywebview", specifier = ">=6.2" },
     { name = "starlette", specifier = ">=1.9" },
     { name = "tinfoil", specifier = "==0.15.0" },
-    { name = "tinfoil-ehbp", specifier = "==0.4.1" },
+    { name = "tinfoil-ehbp", specifier = "==0.7.1" },
     { name = "uvicorn", specifier = ">=0.54" },
 ]
 
@@ -1514,16 +1514,16 @@ wheels = [
 
 [[package]]
 name = "tinfoil-ehbp"
-version = "0.4.1"
+version = "0.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
     { name = "httpx" },
     { name = "pyhpke" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/28/a4/853643b9610e10e64a087a0315784205e8c8eb6d3248842dd71514841a4e/tinfoil_ehbp-0.4.1.tar.gz", hash = "sha256:cb76cd944daf94fa6ba1d3a4a99aa935dad9248a892e243fc160543c65f5a246", size = 21665, upload-time = "2026-10-14T09:21:50.248Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/66/fc/20e41f0a5f7c6ac87ad768999339fff1a47b871921b4f233e4a69e3656b4/tinfoil_ehbp-0.7.1.tar.gz", hash = "sha256:85c66dddf1c18b0441eb7a741e3aa27dd3a2a3909fce359bb5c09aa874b9a5b7", size = 24564, upload-time = "2026-12-01T18:14:23.908Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a1/4a/d5363246ad349ba0d31f50a64393e679ed0535578b68fb1f9d9fdb4a5d2e/tinfoil_ehbp-0.4.1-py3-none-any.whl", hash = "sha256:215ddc47a1f336efec813af7df7a11f56dbad120859dd236dce8513a0b81e090", size = 18092, upload-time = "2026-10-14T09:21:49.114Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/35/b89349f0bad65cc2314dbd6b81b722795b3cd954f28fc6f2227d20c344b2/tinfoil_ehbp-0.7.1-py3-none-any.whl", hash = "sha256:df017b365602c45895c916aa150783c3d1bc04c90cac78cb168b017c43c79e53", size = 19278, upload-time = "2026-12-01T18:14:22.693Z" },
 ]
 
 [[package]]

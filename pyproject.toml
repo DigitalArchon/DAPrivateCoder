@@ -28,9 +28,11 @@ dependencies = [
     # NanoGPT Private Mode (llm/private_mode.py): Tinfoil's attestation verifier and EHBP client.
     # Pinned exactly: they hold the plaintext. tinfoil asks only for tinfoil-ehbp>=0.3.0, so the
     # library that seals and opens the bodies, and the HPKE under it, are pinned too, at the
-    # versions DA Vibe Manager runs against the enclave (adopted there Oct 22 2026, after a live run)
+    # versions DA Vibe Manager runs against the enclave (adopted there Oct 22 2026, after a live run).
+    # tinfoil-ehbp 0.7.1 (Dec 2026, after a live run here) refuses a redirect to a sealed request and a
+    # success without an authenticated chunk
     "tinfoil==0.15.0",
-    "tinfoil-ehbp==0.4.1",
+    "tinfoil-ehbp==0.7.1",
     "pyhpke==0.6.5",
     # pyasn1, which tinfoil and sigstore decode attestation certificates' extensions with: 0.6.5 fixes
     # four denials of service in its decoders (GHSA-2qm8-x737-gmw5, GHSA-fm9c-5rcf-2q5p,
