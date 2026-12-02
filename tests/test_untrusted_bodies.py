@@ -136,6 +136,37 @@ async def test_the_sdks_client_asks_for_gzip_and_deflate_alone():
     assert reading_options(BASE)["headers"] == {"Accept-Encoding": "gzip, deflate"}
 
 
+@pytest.mark.parametrize("answer, said", [
+    ({"choices": []}, "no reply in it, not what a chat endpoint sends"),
+    ({"id": "x", "object": "chat.completion"}, "no reply in it, not what a chat endpoint sends"),
+    ({"error": {"message": "model overloaded, try later"}}, "no reply in it: model overloaded, try later"),
+    ({"error": "model overloaded"}, "no reply in it: model overloaded"),
+    ("<html><body>Sign in</body></html>", "no reply in it, not what a chat endpoint sends"),
+])
+async def test_an_answer_with_no_reply_in_it_is_said_so_not_in_pythons_words(answer, said):
+    """A reply not streamed (the vision helper's) with no choices, an error told with HTTP 200, or a web page: it was
+    "list index out of range" or "'NoneType' object is not subscriptable", given to the model as why its image
+    couldn't be described (until Dec 2026)."""
+    def respond(request):
+        return httpx2.Response(200, text=answer) if isinstance(answer, str) else httpx2.Response(200, json=answer)
+    client = LLMClient(BASE, "k", sdk_http_client(BASE, transport=httpx2.MockTransport(respond)))
+    with pytest.raises(ProviderError) as e:
+        await client.complete("z-ai/glm-5.3", USER)
+    assert said in str(e.value)
+
+
+async def test_a_streams_error_written_as_plain_words_is_told_in_them():
+    from openai import APIError
+
+    def respond(request):
+        return httpx2.Response(200, content=b'data: {"error": "model overloaded"}\n\n',
+                               headers={"content-type": "text/event-stream"})
+    client = LLMClient(BASE, "k", sdk_http_client(BASE, transport=httpx2.MockTransport(respond)))
+    with pytest.raises(APIError, match="model overloaded"):
+        async for _ in client.stream("z-ai/glm-5.3", USER):
+            pass
+
+
 # ------------------------------------------------------------------- Private Mode
 
 async def test_the_relays_error_body_is_read_to_64_kb_and_its_preflight_json_bounded():
