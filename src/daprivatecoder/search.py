@@ -142,15 +142,22 @@ class SearchServer:
                     "general words only (the software and the feature, not paths, names, addresses or keys).", True)
         if self.count >= MAX_SEARCHES:
             return f"Not searched: that's {MAX_SEARCHES} searches this session, the most allowed. Work with what you have.", True
+        # counted before anything is waited for, and given back if it isn't made after all: searches asked for at
+        # once (serve_stdio) each passed the check above while the others read the key, and all of them ran, past the
+        # most allowed (until Dec 2026)
+        self.count += 1
         try:
             # off the server's loop: the keyring may not answer for a while (creds.ANSWER_SECONDS), and every message
             # of Claude Code's waited on it meanwhile (until Nov 2026)
             key = await asyncio.to_thread(self._key)
-        except creds.KeyringUnavailable as e:
-            return f"Not searched: {e}", True
+        except BaseException as e:
+            self.count -= 1
+            if isinstance(e, creds.KeyringUnavailable):
+                return f"Not searched: {e}", True
+            raise
         if not key:
+            self.count -= 1
             return "Not searched: no NanoGPT API key is stored (daprivatecoder key set).", True
-        self.count += 1
         want = ZERO_RETENTION if self.mode == "zero-retention" else BEST[purpose]
         narrow = {"sites": sites, "after": after}
         note = ""
@@ -173,7 +180,10 @@ class SearchServer:
         found = websearch.format_for_model(query, out["provider"], out["results"])
         # results are untrusted: text aimed at the model in them is named to it, and to the user, who sees
         # this reply in Claude Code (as DA Toolkit tells its AI); what no one can see never reaches it
-        warnings = suspicious(found)
+        # Only what came from the web: the first paragraph is the app's own heading, which quotes the query, and a
+        # search for "openai streaming tool_calls delta" or "how to write a system prompt" was said to have brought
+        # back instructions, whatever it found (until Dec 2026)
+        warnings = suspicious(found.partition("\n\n")[2])
         self._record(provider=out["provider"], status=200, results=len(out["results"]), cost=out["cost"],
                      seconds=round(time.monotonic() - started, 1), **({"note": note} if note else {}),
                      **({"flagged": len(warnings)} if warnings else {}))
