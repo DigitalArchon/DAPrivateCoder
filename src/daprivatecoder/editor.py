@@ -259,9 +259,11 @@ def started_by(binary: str, profile: str) -> list[tuple[str, Path]]:
 
 
 def current(path: Path) -> str | None:
+    # UTF-8, as the editor writes it and switch reads it; one that isn't can't be read (an error in the window's every
+    # look at what is set up, until Dec 2026)
     try:
-        return loads(path.read_text()).get(KEY) if path.exists() else None
-    except (OSError, EditorError):
+        return loads(path.read_text(encoding="utf-8")).get(KEY) if path.exists() else None
+    except (OSError, UnicodeDecodeError, EditorError):
         return None
 
 

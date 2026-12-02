@@ -381,8 +381,8 @@ def _as_typed(cfg: Config) -> Config:
 def _in_file(path: Path) -> dict[str, str]:
     """The addresses the file at `path` has now, by setting ({} if it can't be read)."""
     try:
-        return dict(_addresses(parse(path.read_text(), path)))
-    except (OSError, ConfigError):
+        return dict(_addresses(parse(path.read_text(encoding="utf-8"), path)))
+    except (OSError, UnicodeDecodeError, ConfigError):
         return {}
 
 
@@ -523,7 +523,7 @@ def names_upstreams(path: Path | None = None) -> bool:
     lookup, as closing the window stops the next request. A file that can't be read says no: nothing goes to
     api.redpill.ai on a guess."""
     try:
-        data = tomllib.loads((path or config_path()).read_text())
+        data = tomllib.loads((path or config_path()).read_text(encoding="utf-8"))
     except (OSError, ValueError, UnicodeDecodeError):
         return False
     return data.get("tee_name_upstreams") is True
@@ -537,9 +537,15 @@ def load(path: Path | None = None) -> Config:
     if not path.exists():
         write_private(path, DEFAULT_TEXT)
     try:
-        text = path.read_text()
+        # UTF-8, as TOML is and as it is written here (write_private), whatever the locale says
+        text = path.read_text(encoding="utf-8")
     except OSError as e:
         raise ConfigError(f"{path} couldn't be read: {e}") from None
+    except UnicodeDecodeError:
+        # a file saved in another encoding (an editor's Latin-1) was a traceback in the commands, and the window
+        # showed nothing of what is set up (until Dec 2026)
+        raise ConfigError(f"{path} isn't UTF-8 text, which a settings file is: save it as UTF-8, or delete it and "
+                          "DA Private Coder writes it again with the defaults.") from None
     return _as_typed(parse(text, path))
 
 

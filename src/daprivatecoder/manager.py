@@ -152,11 +152,16 @@ class Manager:
 
     def prefs(self) -> dict:
         try:
-            data = json.loads(prefs_path().read_text())
+            data = json.loads(prefs_path().read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
+        # a file that isn't as it is written here (a list, "recent" no list) is read as far as it is: it was an error
+        # in every look at what is set up, and at the window's start, which reads its colours here (until Dec 2026)
+        if not isinstance(data, dict):
+            data = {}
+        recent = data.get("recent")
         return {"theme": data.get("theme") if data.get("theme") in THEMES else "dark",
-                "recent": [f for f in data.get("recent", []) if isinstance(f, str)][:RECENT],
+                "recent": [f for f in recent if isinstance(f, str)][:RECENT] if isinstance(recent, list) else [],
                 # what "Start Claude Code" opens: a private, TEE or standard session
                 "start": data.get("start") if data.get("start") in SESSIONS else "private",
                 # the provider Setup was given (setup_provider): NanoGPT unless another was chosen there

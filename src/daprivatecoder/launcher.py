@@ -192,8 +192,8 @@ def _settings_value(value: str) -> dict:
     text = value
     if not value.lstrip().startswith("{"):
         try:
-            text = Path(value).read_text()
-        except OSError as e:
+            text = Path(value).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as e:
             raise LaunchError(f"The --settings file {value} couldn't be read: {e}") from None
     try:
         data = json.loads(text)
