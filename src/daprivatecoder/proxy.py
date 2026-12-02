@@ -71,13 +71,12 @@ RETURN_HEADERS = ("content-type", "request-id", "x-request-id", "retry-after", "
 VISION_EFFORT = "low"
 # Claude Code's efforts (output_config.effort: the editor's Effort, /effort, --effort, or where the
 # session started, launcher.py), least to most. A model is sent the nearest one it takes (effort_for):
-# measured live (Nov 8 2026), a private model refuses any other (Kimi K3 and DeepSeek V4.1 Flash
-# answer HTTP 400 to "medium"), and through NanoGPT's gateway one is taken but ignored (GLM-5.3 then
-# reasons at its default, max: "medium" made it think harder than "high")
+# measured live (Nov 8 2026), through NanoGPT's gateway one is taken but ignored (GLM-5.3 then reasons
+# at its default, max: "medium" made it think harder than "high"). A private model is sent the effort as
+# asked, and llm/private_mode.py's shape_body puts it as each family's template takes it (Kimi K3 and
+# DeepSeek V4.1 Flash answer HTTP 400 to a "medium" sent as it is): until Dec 2026 the proxy sent the
+# nearest of low, high and max instead, so the shaping never saw what was chosen
 LEVELS = ("low", "medium", "high", "xhigh", "max")
-# what every private model takes (Kimi K3 only these; GLM-5.3 ignores others; DeepSeek V4.1 Flash
-# also xhigh): NanoGPT's listing of their TEE twins doesn't hold for the private build
-PRIVATE_EFFORTS = ("low", "high", "max")
 # an OpenAI-compatible provider of your own: OpenAI's own levels
 CUSTOM_EFFORTS = ("low", "medium", "high")
 # Claude Code gives up on its model list after 3 seconds (its gateway model discovery)
@@ -1103,7 +1102,7 @@ class Proxy:
             return self._efforts[model]
         found = self.privacy(model)
         if found.service == privacy.NANOGPT_PRIVATE:
-            return PRIVATE_EFFORTS
+            return None                     # as asked: the sealing client shapes it for the model (shape_body)
         if found.service == privacy.CHUTES:
             return None                     # its thinking is its template's: the lowest switch it off (chutes_body)
         provider = self._provider_of(model)

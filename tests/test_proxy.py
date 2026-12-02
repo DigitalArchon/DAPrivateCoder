@@ -186,18 +186,20 @@ async def test_a_private_session_seals_everything_and_runs_only_the_model_it_say
     assert len(fake.calls) == 4
 
 
-async def test_the_model_thinks_as_hard_as_claude_code_says_at_the_nearest_level_it_takes(tmp_path):
+async def test_a_private_model_is_given_the_effort_claude_code_says_as_it_says_it(tmp_path):
+    """The editor's Effort, /effort and --effort all reach the proxy as output_config.effort. A private model's
+    sealing client gets it as chosen, and shapes it for the model's family (private_mode.shape_body): until Dec
+    2026 the proxy sent the nearest of low, high and max, so medium reached it as high and xhigh as max."""
     log = UsageLog(tmp_path / "requests.log", "s1")
     p, fake = make(log=log)
-    # the editor's Effort, /effort and --effort all reach the proxy as output_config.effort; a private
-    # model takes low, high and max only (measured: Kimi K3 refuses medium, GLM-5.3 ignores it)
-    for asked, run in (("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "max"), ("max", "max"),
+    for asked, run in (("low", "low"), ("medium", "medium"), ("high", "high"), ("xhigh", "xhigh"), ("max", "max"),
                        ("HIGH", "high"), ("turbo", "low"), (3, "low")):
-        r = await call(p, "POST", "/v1/messages", message("private/glm-5-3", output_config={"effort": asked}))
-        assert r.status_code == 200 and fake.calls[-1][3]["reasoning_effort"] == run, asked
-    recs = read(tmp_path / "requests.log")
-    assert [r["effort"] for r in recs][:5] == ["low", "high", "high", "max", "max"]
-    assert recs[1]["effort_asked"] == "medium" and "effort_asked" not in recs[0]
+        for model in ("private/glm-5-3", "private/kimi-k3-1-pro", "private/deepseek-v4-1-flash"):
+            r = await call(p, "POST", "/v1/messages", message(model, output_config={"effort": asked}))
+            assert r.status_code == 200 and fake.calls[-1][3]["reasoning_effort"] == run, (asked, model)
+    recs = [r for r in read(tmp_path / "requests.log") if r.get("kind") == "request"]
+    assert [r["effort"] for r in recs][:15:3] == ["low", "medium", "high", "xhigh", "max"]
+    assert not any("effort_asked" in r for r in recs[:15])
 
 
 def test_the_nearest_effort_a_model_takes():

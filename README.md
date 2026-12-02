@@ -176,11 +176,10 @@ ones. In a test of GLM-5.3 on four coding tasks (November 2026, each twice at ea
 tests the model never saw), low and high passed every test, and high took about four times as long. A
 settings file keeps the effort it names. In a session, Claude Code's own effort
 changes it: the Effort control of the editor's Claude Code, or `/effort` (and `--effort`) in a
-terminal. The model runs at the level Claude Code shows, or
-the nearest it takes, the higher of two as near: the private models take only low, high and max, so
-medium runs as high and xhigh as max (a private model refuses any other level, and GLM-5.3 ignores
-one and reasons at its own default, the most). A TEE or standard model gets the nearest of the levels
-its provider lists for it; one that refuses a level, naming those it takes, is asked again with one.
+terminal. A private model is given the level Claude Code shows, in the form its family takes, as
+NanoGPT's own Private Mode client gives it. A TEE or standard model gets the nearest of the levels its
+provider lists for it, the higher of two as near; one that refuses a level, naming those it takes, is
+asked again with one.
 
 **Checks** in the window (`check_effort` in the file) is how hard the default model thinks when it
 checks an action in auto mode, apart from the session's effort, which doesn't reach those checks:
