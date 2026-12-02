@@ -229,6 +229,9 @@ def test_a_whole_session_with_a_stand_in_for_claude_code(tmp_path):
     assert status == 403 and "isn't NanoGPT" in body               # sealed or nothing: here, nothing
     session = next(r for r in read(tmp_path / "state" / "daprivatecoder" / "requests.log") if r["kind"] == "session")
     assert session["profile"] == "private" and session["private"] is True
+    # its models by what each is for (default, Opus, quick), as Running now reads them: here Opus is the default, and
+    # listed each once, the quick model was shown as "Opus" (until Dec 2026)
+    assert session["models"] == ["private/glm-5-3", "private/glm-5-3", "private/deepseek-v4-1-flash"]
     proxy_gone(session, started)
     assert not Path(out["argv"][3]).exists()                       # its settings file goes with it
 

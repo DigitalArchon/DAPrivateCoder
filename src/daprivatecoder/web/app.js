@@ -43,7 +43,7 @@ const $ = (sel) => document.querySelector(sel);
 // the actions under way (busy: not sent twice), what is being checked
 const S = { state: null, folder: "", tab: "", models: {}, modelsError: {}, hosts: {}, routeHost: {}, routeFp8: {},
   customUrl: "", setupOwn: "", replacing: "", checking: "", stopping: false, drafts: {}, busy: {}, asked: 0, shown: 0,
-  setupFirst: null, usageOpen: false, verifyOpen: null, modelsAsked: 0, modelsLoading: {} };
+  setupFirst: null, usageOpen: false, verifyOpen: null, modelsAsked: 0, modelsLoading: {}, clearAsked: "" };
 // what the editor's switch runs when it runs each folder as chosen (editor.PER_FOLDER)
 const PER_FOLDER = ":folders";
 
@@ -318,6 +318,9 @@ function renderTop(st) {
 function startSection(st) {
   const kind = st.start;
   const why = notReady(st, kind);
+  // its list of models is what says which of its models its provider doesn't have (unlisted): asked for here too, not
+  // only for the tab shown in Settings, which stops following Start's kind once a tab is picked
+  wantModels(kind);
   const opening = Object.keys(S.busy).some((k) => k.startsWith("open"));
   const open = (f) => once("open", () => act("POST", "/api/open", { folder: f, profile: kind },
     `Starting Claude Code in a terminal, on ${kindModels(kind)}.`));
@@ -358,10 +361,11 @@ function startSection(st) {
       + `${unlisted(st, kind).map((m) => shortModel(m, kind)).join(", ")}. Choose its models in Settings (Change…).`) : null,
     warningOf(st, kind),
     h("div", { class: "row" }, folder,
-      st.can_choose_folder ? h("button", { onclick: () => guarded(async () => {
+      // one chooser at a time: a double click opened two, one over the other
+      st.can_choose_folder ? h("button", { onclick: () => once("choose", () => guarded(async () => {
         const { folder: picked } = await api("POST", "/api/choose-folder", { start: S.folder });
         if (picked) { S.folder = picked; render(); }
-      }) }, "Choose…") : null),
+      })) }, "Choose…") : null),
     h("div", { class: "row" },
       h("button", { class: kind, disabled: Boolean(why) || opening, onclick: () => open(S.folder) }, "Open in a terminal"),
       ...editorsHere.map((e) => h("button", { class: kind, disabled: Boolean(why) || opening,
@@ -394,7 +398,7 @@ function check(done, what, detail, ...actions) {
 function keyControls(slot, state, provider, label, said, profile) {
   const draft = `key:${slot}`;
   const saveKey = () => act("POST", "/api/key", { key: keyInput.value, provider, profile }, said)
-    .then((done) => { if (done) { delete S.drafts[draft]; if (S.replacing === slot) S.replacing = ""; render(); } });
+    .then((done) => { if (done) { delete S.drafts[draft]; if (S.replacing === slot) S.replacing = ""; listsAgain(); render(); } });
   const keyInput = h("input", { type: "password", placeholder: `Paste your ${label} API key`, autocomplete: "off",
     value: S.drafts[draft] || "", oninput: (e) => { S.drafts[draft] = e.target.value; },
     onkeydown: (e) => { if (e.key === "Enter") saveKey(); } });
@@ -403,7 +407,10 @@ function keyControls(slot, state, provider, label, said, profile) {
   const replacing = h("div", { class: `row${S.replacing === slot ? "" : " hidden"}` }, keyInput, saveButton);
   // removing takes a second click: a slip would stop every session until the key is pasted again
   const remove = h("button", { class: "small ghost", onclick: () => {
-    if (remove.dataset.sure) act("POST", "/api/key", { clear: true, provider, profile }, "The key was removed from your keyring.");
+    if (remove.dataset.sure) {
+      act("POST", "/api/key", { clear: true, provider, profile }, "The key was removed from your keyring.")
+        .then((done) => { if (done) { listsAgain(); render(); } });
+    }
     else {
       remove.dataset.sure = "1"; remove.textContent = "Click again to remove it";
       setTimeout(() => { delete remove.dataset.sure; remove.textContent = "Remove"; }, 4000);
@@ -417,6 +424,16 @@ function keyControls(slot, state, provider, label, said, profile) {
   return { stored: true, controls: [replace, remove], extra: replacing };
 }
 
+// The lists of models that couldn't be read are asked for again (by whatever shows them next: wantModels): a key was
+// stored or removed, and a list that needs the key (Anthropic's, a provider of your own's) said so before there was one.
+// It stayed "couldn't be loaded: … needs your API key" with the key stored, and with no list the window said Ready on
+// the models of the provider before, which this one doesn't have (until Dec 2026)
+function listsAgain() {
+  for (const kind of Object.keys(S.modelsError)) {
+    if (S.modelsError[kind]) { delete S.models[kind]; delete S.modelsError[kind]; }
+  }
+}
+
 // what Setup still needs before any session can start: it's shown first until then. The key is Setup's provider's
 // (manager.py setup_ready): NanoGPT's, or Anthropic's, Tinfoil's, Chutes' or another's alone
 function needsSetup(st) {
@@ -426,12 +443,13 @@ function needsSetup(st) {
 
 // Setup's provider (manager.py SETUP_KIND): which kind of session it runs, and what its key is for
 const SETUP_KINDS = { tinfoil: "private", chutes: "tee" };
-function setupWhat(provider) {
+function setupWhat(provider, kind) {
   if (provider === "nanogpt") return "Needed for Private and TEE sessions, web search, and Standard sessions on NanoGPT. "
     + "Usage is paid from your NanoGPT balance. Get a key at nano-gpt.com/api.";
   if (provider === "tinfoil") return "Private sessions run on Tinfoil, every request end-to-end encrypted straight to "
     + "Tinfoil's verified router (preliminary). Usage is paid from your Tinfoil account.";
-  if (provider === "chutes") return "TEE sessions run on Chutes' -TEE models, each request end-to-end encrypted to a verified "
+  // (Chutes serves Standard sessions too: Setup follows the standard profile there when Settings moved it)
+  if (provider === "chutes" && kind !== "standard") return "TEE sessions run on Chutes' -TEE models, each request end-to-end encrypted to a verified "
     + "Chutes instance, with partial privacy (preliminary). Usage is paid from your Chutes account.";
   const own = PROVIDERS[provider] && PROVIDERS[provider].own;
   return `Standard sessions run on ${own ? "your provider" : providerSaid(provider)}, not private: it can read every prompt, `
@@ -495,7 +513,7 @@ function setupSection(st) {
     const own = Boolean(PROVIDERS[chosen].own);
     const keys = keyControls(`setup:${chosen}`, sk, chosen, keyName(chosen), "The key is stored in your keyring.");
     keyRow = check(sk.stored || (own ? "optional" : false), `${own ? "Your provider's" : providerSaid(chosen)} API key`,
-      sk.stored ? `Stored in your keyring (ending ${sk.ending}).` : sk.error || setupWhat(chosen), ...keys.controls);
+      sk.stored ? `Stored in your keyring (ending ${sk.ending}).` : sk.error || setupWhat(chosen, st.setup_kind), ...keys.controls);
     if (keys.extra) keyRow.querySelector(".body").append(keys.extra);
     // NanoGPT's key, for web search alone here: optional, and said so
     const nano = keyControls("nanogpt", k, "nanogpt", "NanoGPT", "The key is stored in your keyring. Web search can be used.");
@@ -600,6 +618,9 @@ function routeRow(st, tab, p, model) {
   const auto = p.provider === "nanogpt" ? "NanoGPT's own choice (what a subscription covers)" : "OpenRouter's own choice";
   const priority = h("select", { onchange: (e) => {
     const v = e.target.value;
+    // another choice than a host: no longer choosing one, before the page is drawn with what was saved (taken back
+    // only after it, the list went back to "A host I choose…" over a priority just saved: until Dec 2026)
+    if (v !== "host") delete S.routeHost[model];
     if (v === "auto") save(null);
     else if (v === "host") { S.routeHost[model] = true; if (!S.hosts[model]) loadHosts(tab, model); else render(); }
     else save({ priority: v, fp8 });
@@ -673,7 +694,7 @@ function providerRows(st, tab, p, save) {
       placeholder: spec.placeholder, oninput: (e) => { S.drafts.url = e.target.value; },
       onkeydown: (e) => { if (e.key === "Enter") go(); } });
     const go = () => save({ provider: shownNow, base_url: url.value.trim() }, `Saved. ${label} sessions now use it.`)
-      .then((done) => { if (done) { S.customUrl = ""; delete S.drafts.url; } });
+      .then((done) => { if (done) { S.customUrl = ""; delete S.drafts.url; render(); } });      // its API key row, now
     rows.push(h("div", { class: "model-row" }, h("label", {}, "Address"), h("div", { class: "row" }, url,
       h("button", { class: "small primary", onclick: go }, "Save"))),
       h("div", { class: "model-row" }, h("span", {}), h("div", { class: "small muted" },
@@ -705,7 +726,11 @@ function inTheClear(pk, provider, profile) {
   const where = pk.clear_host || "that address";
   if (pk.in_the_clear === "ask") {
     const no = h("button", { class: "small primary", onclick: () => answer(false, "The key isn't sent there.") }, "No, don't send it");
-    setTimeout(() => no.focus(), 0);
+    // focused as the question first appears, not each time the page is drawn: it took the focus from a field being
+    // typed in at every draw (the next Space or Enter answered No), and the page went to it with each look, every
+    // 20 s (until Dec 2026)
+    const asked = `${profile}:${provider}:${where}`;
+    if (S.clearAsked !== asked) { S.clearAsked = asked; setTimeout(() => no.focus({ preventScroll: true }), 0); }
     return h("div", { class: "warnbox" },
       h("div", {}, `Send the API key unencrypted to ${where}? It goes over plain http to another machine on your network, `
         + "where anyone on that network can read it (a café's or a hotel's Wi-Fi too). Until you say yes it isn't sent there; "
@@ -713,6 +738,7 @@ function inTheClear(pk, provider, profile) {
       h("div", { class: "row" }, no, h("button", { class: "small standard", onclick: () => answer(true,
         "The key is sent there unencrypted from now on.") }, "Send it unencrypted")));
   }
+  S.clearAsked = "";                    // answered: asked again (Ask me again), it takes the focus again
   if (pk.in_the_clear === "declined") {
     return h("div", { class: "small muted" }, `The saved key isn't sent to ${where} over plain http (you said no). `,
       h("button", { class: "small ghost", onclick: () => answer(null) }, "Ask me again"));
@@ -742,8 +768,13 @@ function modelsSection(st) {
     const usable = list.filter((m) => key === "vision_model" ? m.vision : m.tools !== false);
     const options = [];
     if (key === "vision_model") options.push(h("option", { value: "", selected: !current }, "None (a model that can't see is told so)"));
-    if (current && !list.some((m) => m.id === current)) {
-      options.push(h("option", { value: current, selected: true }, S.models[tab] ? `${current} (no longer listed)` : current));
+    // the model chosen, where the choices below don't have it: one its provider no longer lists, or lists without
+    // what this choice asks of it (tool calls; for Images, that it sees, which a provider of your own doesn't say).
+    // Left out, the list showed its first choice as if that were the one chosen (until Dec 2026)
+    if (current && !usable.some((m) => m.id === current)) {
+      const listed = list.some((m) => m.id === current);
+      options.push(h("option", { value: current, selected: true },
+        S.models[tab] && !listed ? `${current} (no longer listed)` : current));
     }
     for (const m of usable) options.push(h("option", { value: m.id, selected: m.id === current }, modelLabel(m, tab)));
     const out = [h("div", { class: "model-row", title: hint }, h("label", {}, label),
@@ -935,7 +966,17 @@ function sessionsSection(st) {
 
 // "Normal Claude Code": the editor's own, untouched, on Anthropic's servers ("" in editor-folders.json)
 const NORMAL = "Normal Claude Code (Anthropic)";
-const kindName = (k) => k ? KINDS[k].label : "normal Claude Code";
+// a kind of session by its name; a profile of the settings file's own (a folder set to it with the commands:
+// `daprivatecoder editor folder PATH work`) by the name it has there. With one in the list the page wasn't drawn at
+// all (KINDS[…] of it was read), or it was shown as Private, the first of the choices (until Dec 2026)
+const kindLabel = (k) => (KINDS[k] ? KINDS[k].label : `${k} (a profile of your settings file)`);
+const kindName = (k) => k ? kindLabel(k) : "normal Claude Code";
+const modelsOf = (k) => (KINDS[k] ? kindModels(k) : `the ${k} profile's models`);
+// the choices of a folder's list, with the one it has now when that is no kind of session
+function profileChoices(now, first = []) {
+  return [...first, ...SESSIONS.map((k) => [k, KINDS[k].label]), ...(now && !SESSIONS.includes(now) ? [[now, kindLabel(now)]] : [])]
+    .map(([v, l]) => h("option", { value: v, selected: v === now }, l));
+}
 
 // Claude Code in VSCodium and VS Code: each editor's switch, which folders use DA Private Coder there, and
 // what every other folder uses
@@ -965,11 +1006,11 @@ function editorSection(st) {
     h("span", { class: "path", title: x.folder }, h("bdi", { dir: "ltr" }, x.folder)),
     SESSIONS.includes(x.profile) ? chipOf(x.profile) : null,
     h("select", { class: "inline", onchange: (e) => set({ folder: x.folder, profile: e.target.value },
-      `Saved. New conversations in this folder use ${kindModels(e.target.value)}.`) },
-      SESSIONS.map((k) => h("option", { value: k, selected: k === x.profile }, KINDS[k].label))),
-    h("button", { class: "small ghost", title: `Remove from the list. This folder then uses ${f.other ? KINDS[f.other].label : "normal Claude Code"}, like all other folders.`,
+      `Saved. New conversations in this folder use ${modelsOf(e.target.value)}.`) },
+      profileChoices(x.profile)),
+    h("button", { class: "small ghost", title: `Remove from the list. This folder then uses ${kindName(f.other)}, like all other folders.`,
       onclick: () => set({ folder: x.folder, profile: "" },
-        `Removed. New conversations there use ${f.other ? kindModels(f.other) : "normal Claude Code"}, like all other folders.`) }, "×")));
+        `Removed. New conversations there use ${f.other ? modelsOf(f.other) : "normal Claude Code"}, like all other folders.`) }, "×")));
 
   // a folder typed or chosen here goes on the list as Private: the safe choice, changed in its row
   const add = () => set({ folder: S.drafts.editorFolder || "", profile: "private" },
@@ -979,16 +1020,16 @@ function editorSection(st) {
     placeholder: st.can_choose_folder ? "Add a folder: type its path, or Choose…" : "Add a folder: type its path",
     oninput: (e) => { S.drafts.editorFolder = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") add(); } });
   const addRow = h("div", { class: "row" }, addInput,
-    st.can_choose_folder ? h("button", { class: "small", onclick: () => guarded(async () => {
+    st.can_choose_folder ? h("button", { class: "small", onclick: () => once("choose", () => guarded(async () => {
       const { folder: picked } = await api("POST", "/api/choose-folder", { start: S.drafts.editorFolder || "" });
       if (picked) { S.drafts.editorFolder = picked; render(); }
-    }) }, "Choose…") : null,
+    })) }, "Choose…") : null,
     h("button", { class: "small", onclick: add }, "Add"));
 
   const other = h("div", { class: "model-row" }, h("label", {}, "All other folders"),
     h("select", { onchange: (e) => set({ other: e.target.value },
-      `Saved. New conversations in all other folders use ${e.target.value ? kindModels(e.target.value) : "normal Claude Code"}.`) },
-      [["", NORMAL], ...SESSIONS.map((k) => [k, KINDS[k].label])].map(([v, l]) => h("option", { value: v, selected: v === f.other }, l))));
+      `Saved. New conversations in all other folders use ${e.target.value ? modelsOf(e.target.value) : "normal Claude Code"}.`) },
+      profileChoices(f.other, [["", NORMAL]])));
 
   const on = st.editors.some((e) => e.state === "on" && e.mode === PER_FOLDER);
   return h("div", { class: "section" }, h("h3", {}, `Claude Code in ${names.join(" and ")}`),
@@ -1102,7 +1143,9 @@ function verifySection(st) {
   // folded while no Private or TEE session is in use: its checks are theirs (open or shut as the user leaves it)
   const open = S.verifyOpen === null ? sealedInUse(st) : S.verifyOpen;
   const said = a ? `Private: verified ${a.t ? a.t.slice(0, 10) : ""}` : "Private: not checked yet";
-  return h("details", { class: "section fold", open, ontoggle: (e) => { S.verifyOpen = e.target.open; } },
+  // kept as the user leaves it: a toggle that only says how it was drawn (one drawn open sends one too) isn't theirs,
+  // and kept, it never folded itself again
+  return h("details", { class: "section fold", open, ontoggle: (e) => { if (e.target.open !== open) S.verifyOpen = e.target.open; } },
     h("summary", {}, h("h3", {}, "Enclave checks", h("span", { class: "small muted fold-said" },
       `${said} · TEE: ${(st.tee_attestations || []).length ? "checked" : "none checked"}`))),
     h("div", { class: "small muted" }, "Private models"),
@@ -1316,10 +1359,15 @@ for (const kind of ["dragover", "drop"]) {
 }
 // whether the user is in the middle of something the page would lose if drawn again: a field or a
 // list with the focus, or a key typed and not yet saved
+// Only while the window itself has the focus: a field keeps the page's focus when the user goes elsewhere, and is
+// given it back each time the page is drawn (fieldBack), so after Enter in the folder field, or a list changed, no
+// look was made again until something else in the window was clicked: the session just started never showed under
+// Running now (until Dec 2026). Drawn again meanwhile, a field keeps what is typed in it and its cursor. And a key
+// typed counts where it can be seen: one left in a Replace field put away again stopped every look for good.
 function editing() {
   const a = document.activeElement;
-  if (a && $("#page").contains(a) && a.matches("input, select, textarea")) return true;
-  return [...document.querySelectorAll("#page input[type=password]")].some((i) => i.value);
+  if (document.hasFocus() && a && $("#page").contains(a) && a.matches("input, select, textarea")) return true;
+  return [...document.querySelectorAll("#page input[type=password]")].some((i) => i.value && !i.closest(".hidden"));
 }
 
 // usage and the editor's settings can change outside the window: looked at again now and then, but never while the

@@ -479,7 +479,10 @@ def _serve(args) -> int:
     sock.setblocking(False)
     log = UsageLog(state_dir() / "requests.log", secrets.token_hex(4))
     editors = [(name, Path(path)) for name, path in args.editor]
-    log.write("session", profile=profile.name, profile_kind=profile.kind, private=profile.private, models=list(profile.models),
+    # its models by what each is for (default, Opus, quick), as the window's Running now reads them: each once
+    # (profile.models), a profile whose Opus is its default had its quick model shown as "Opus" (until Dec 2026)
+    log.write("session", profile=profile.name, profile_kind=profile.kind, private=profile.private,
+              models=[profile.model, profile.opus_model, profile.fast_model],
               vision=profile.vision_model, provider=profile.provider, base_url=shown(cfg.provider_url(profile)), pid=os.getpid(),
               folder=os.getcwd(), editor=", ".join(name for name, _ in editors),
               **({"began_on": args.began_on} if args.began_on else {}))

@@ -244,24 +244,22 @@ class Manager:
         # Setup's provider and its key: NanoGPT's, or the one another provider's session runs on (setup_provider), so
         # a key of Anthropic's, Tinfoil's or Chutes' alone gets through Setup
         chosen = out.get("setup") if out.get("setup") in providers.PROVIDERS else "nanogpt"
+        # the kind of session Setup's provider was set for, and the provider that kind runs on now
+        kind = SETUP_KIND.get(chosen, "standard")
         if chosen != "nanogpt" and cfg:
             # the kind Setup set, moved to another provider in Settings since: Setup is that one's, whose key the kind
             # needs now. It asked for the first one's key, which nothing used, and stayed to do with it stored (until
-            # Nov 2026)
-            kind = SETUP_KIND.get(chosen, "standard")
-            now = cfg.profile(kind).provider
-            if now != chosen and (now == "nanogpt" or SETUP_KIND.get(now, "standard") == kind):
-                chosen = now
+            # Nov 2026); and still did where the standard kind was moved to Chutes, which Setup itself sets for TEE
+            # sessions: the kind is kept, not read again from the provider it was moved to (until Dec 2026)
+            chosen = cfg.profile(kind).provider
         out["setup"] = chosen
+        out["setup_kind"] = kind if chosen != "nanogpt" else ""
         spec = providers.get(chosen)
         if chosen == "nanogpt":
             setup_key = key
         else:
-            kind = SETUP_KIND.get(chosen, "standard")
-            profile = cfg.profiles.get(kind) if cfg else None
-            setup_key = out["provider_keys"].get(kind) if profile and profile.provider == chosen else None
-            setup_key = setup_key or {"provider": chosen, "stored": False, "ending": "", "error": "", "in_the_clear": "",
-                                      "clear_host": ""}
+            setup_key = out["provider_keys"].get(kind) or {
+                "provider": chosen, "stored": False, "ending": "", "error": "", "in_the_clear": "", "clear_host": ""}
         out["setup_key"] = setup_key
         out["setup_ready"] = bool(cfg) and (setup_key["stored"] or spec.key_optional)
         return out
@@ -784,19 +782,23 @@ class Manager:
         the key), as a session does before it sends anything. Given CHECK_SECONDS in all, and stopped by stop_checks
         (the window's Stop): what it waits on is let go of then, and nothing it finds later is logged or shown. Until
         Nov 2026 a check had no limit of its own, nor a Stop, and every Check button waited on it."""
-        cfg = await in_thread(config.load)
+        # its Stop is there before anything is waited for: one pressed while the settings were still being read (behind
+        # a keyring that didn't answer, two seconds) stopped nothing, and the window said "Stopping…" for the whole check
         stop = asyncio.Event()
         self._stops.add(stop)
-        work = asyncio.ensure_future(self._check(cfg, model, service))
-        stopped = asyncio.ensure_future(stop.wait())
+        work = stopped = None
         finished = False
         try:
+            cfg = await in_thread(config.load)
+            work = asyncio.ensure_future(self._check(cfg, model, service))
+            stopped = asyncio.ensure_future(stop.wait())
             await asyncio.wait({work, stopped}, timeout=CHECK_SECONDS, return_when=asyncio.FIRST_COMPLETED)
         finally:
             self._stops.discard(stop)
-            stopped.cancel()
-            finished = work.done()
-            if not finished:
+            if stopped is not None:
+                stopped.cancel()
+            finished = work is not None and work.done()
+            if work is not None and not finished:
                 work.cancel()               # what it waits on is let go of: a thread ends on its own, its result unread
         if finished:
             return work.result()

@@ -464,3 +464,208 @@ const test = (st) => { renderTop(st); return [shown["#status-text"].textContent,
     assert standard == ["Ready · new sessions are Standard", ""]
     assert broken == ["The settings file has an error",
                       "Can't start yet: the settings file has an error, shown at the top of the window."]
+
+
+# ---------------------------------------------------------------------- found reading it for clear bugs, Dec 2026
+
+TREE = """
+const h = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, children: children.flat().filter((c) => c !== null && c !== undefined && c !== false),
+  querySelector: () => ({ append: () => {} }), focus() { focused.push(this.attrs.class || tag); }, classList: { toggle: () => {} }, dataset: {} });
+const focused = [];
+const all = (node, tag) => !node || typeof node !== "object" ? [] : Array.isArray(node) ? node.flatMap((c) => all(c, tag))
+  : [...(node.tag === tag ? [node] : []), ...node.children.flatMap((c) => all(c, tag))];
+const text = (node) => !node || typeof node !== "object" ? String(node ?? "") : (Array.isArray(node) ? node : node.children).map(text).join("");
+const chosen = (select) => select.children.filter((o) => o.attrs.selected).map((o) => [o.attrs.value, text(o)]);
+"""
+
+
+def node(code: str):
+    js = code + "\nPromise.resolve(test()).then((r) => console.log(JSON.stringify(r)));"
+    done = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_a_profile_of_the_settings_files_own_in_the_editors_folders_is_drawn_by_its_name():
+    """`daprivatecoder editor on --profile work`, or `editor folder PATH work`: with it as what every other folder
+    runs, and a folder listed, the page wasn't drawn at all (KINDS[…] of it was read); and a folder on it was shown
+    as Private, the first of its choices, every other folder as normal Claude Code (until Dec 2026)."""
+    code = script("KINDS", "SESSIONS", "PER_FOLDER", "NORMAL", "kindLabel", "kindName", "modelsOf", "profileChoices",
+                  "check", "editorSection") + TREE + """
+const S = { drafts: {}, state: null };
+const kindModels = (k) => `${k} models`;
+const chipOf = (k) => h("span", {}, k);
+const warningOf = () => null;
+const act = () => Promise.resolve(true), api = () => Promise.resolve({}), guarded = (fn) => fn(), once = (n, fn) => fn();
+const render = () => {};
+const st = (other, list) => ({ can_choose_folder: true, editors: [{ name: "VSCodium", state: "on", mode: PER_FOLDER }],
+  folders: { list, other, error: "" } });
+const test = () => [["work", [{ folder: "/a", profile: "work" }, { folder: "/b", profile: "tee" }]],
+                    ["", [{ folder: "/a", profile: "private" }]], ["standard", []]].map(([other, list]) => {
+  const drawn = editorSection(st(other, list));
+  const selects = all(drawn, "select");
+  return [selects.map(chosen), all(drawn, "button").map((b) => b.attrs.title).filter(Boolean),
+          selects.map((s) => s.children.length)];
+});"""
+    own, usual, standard = node(code)
+    said = "work (a profile of your settings file)"
+    assert own[0] == [[["work", said]], [["tee", "TEE"]], [["work", said]]]
+    assert own[1][0] == f"Remove from the list. This folder then uses {said}, like all other folders."
+    assert own[2] == [4, 3, 5]                        # its own choice beside the three kinds, only where it is chosen
+    assert usual[0] == [[["private", "Private"]], [["", "Normal Claude Code (Anthropic)"]]] and usual[2] == [3, 4]
+    assert usual[1][0] == "Remove from the list. This folder then uses normal Claude Code, like all other folders."
+    assert standard[0] == [[["standard", "Standard"]]]
+
+
+def test_the_look_goes_on_while_the_window_isnt_the_one_being_typed_in():
+    """A field keeps the page's focus when the user goes to another window, and is given it back each time the page is
+    drawn: after Enter in the folder field no look was made again, and the session just started never showed under
+    Running now; a key left in a Replace field put away again stopped every look for good (until Dec 2026)."""
+    code = script("editing") + """
+const field = { matches: () => true }, button = { matches: () => false };
+let doc;
+const document = { get activeElement() { return doc.active; }, hasFocus: () => doc.focus,
+  querySelectorAll: () => doc.keys.map(([value, hidden]) => ({ value, closest: () => (hidden ? {} : null) })) };
+const $ = () => ({ contains: () => true });
+const test = () => [
+  { active: field, focus: true, keys: [] },             // typing in the window: not drawn under the user
+  { active: field, focus: false, keys: [] },            // gone to the terminal, the folder field still the page's
+  { active: button, focus: true, keys: [] },
+  { active: button, focus: true, keys: [["sk-half", false]] },      // a key typed, in sight: kept as it is
+  { active: button, focus: true, keys: [["sk-half", true]] },       // one in a Replace field put away again
+  { active: null, focus: false, keys: [["", false]] },
+].map((c) => { doc = c; return editing(); });"""
+    assert node(code) == [True, False, False, True, False, False]
+
+
+def test_a_key_stored_or_removed_asks_again_for_the_lists_of_models_that_failed():
+    """Anthropic (or a provider of your own) chosen before its key was there: its list said it needs the key, and with
+    the key stored still did, never asked for again; and with no list the window said Ready on the models of the
+    provider before, which this one doesn't have (until Dec 2026). Start's kind asks for its list as its tab does."""
+    text = APP_JS.read_text(encoding="utf-8")
+    start = re.search(r"^function startSection\(.*?^}$", text, re.M | re.S).group(0)
+    assert "wantModels(kind);" in start
+    code = script("listsAgain", "wantModels", "keyControls") + TREE + """
+const S = { drafts: { "key:k": "sk-ant-123" }, replacing: "", modelsLoading: {},
+  models: { standard: [], private: [{ id: "private/glm-5-3" }], tee: [] },
+  modelsError: { standard: "Anthropic's list of models needs your Anthropic API key", private: "", tee: "" } };
+const sent = [], asked = [];
+let drawn = 0, works = true;
+const act = (method, path, body) => { sent.push(body); return Promise.resolve(works); };
+const render = () => { drawn += 1; };
+const loadModels = (tab) => asked.push(tab);
+const later = [];
+const setTimeout = (fn) => later.push(fn);
+const test = async () => {
+  const out = [];
+  for (const [how, ok] of [["save", false], ["save", true], ["remove", true]]) {
+    works = ok;
+    S.models.standard = []; S.modelsError.standard = "needs your key"; S.modelsLoading = {}; asked.length = 0;
+    const keys = keyControls("k", { stored: true, ending: "1234" }, "anthropic", "Anthropic", "Stored.", "standard");
+    if (how === "save") all(keys.extra, "button")[0].attrs.onclick();
+    else { const remove = keys.controls[1]; remove.attrs.onclick(); remove.attrs.onclick(); }
+    await new Promise((r) => setImmediate(r));
+    const cleared = !("standard" in S.models) && !S.modelsError.standard;
+    for (const tab of ["standard", "private", "tee"]) wantModels(tab);
+    later.splice(0).forEach((fn) => fn());
+    out.push([cleared, asked.slice(), S.models.private.length]);
+  }
+  return out;
+};"""
+    failed, saved, removed = node(code)
+    assert failed == [False, [], 1]                      # not stored: nothing changes
+    assert saved == removed == [True, ["standard"], 1]   # the list that failed alone, asked for again by what shows it
+
+
+def test_a_routes_choice_is_shown_as_it_was_saved():
+    """"A host I choose…", then "Cheapest": the priority was saved, and the list went back to "A host I choose…" with
+    the hosts beside it, since that it was being chosen was taken back only after the page had been drawn."""
+    labels = re.search(r"^const ROUTE_LABELS = .*?;$", APP_JS.read_text(encoding="utf-8"), re.M | re.S).group(0)
+    code = script("ROUTES", "price", "routeRow") + labels + TREE + """
+const S = { models: { standard: [{ id: "z-ai/glm-5.3", routable: true }] }, hosts: { "z-ai/glm-5.3": { hosts: [] } },
+  routeHost: {}, routeFp8: {} };
+const p = { provider: "nanogpt", routes: {} };
+const saved = [];
+let drawnAs = null;
+const draw = () => { drawnAs = chosen(all(routeRow({}, "standard", p, "z-ai/glm-5.3"), "select")[0])[0][0]; };
+const render = draw;
+// the server's part: the route kept, and the page drawn with it before the action's promise is answered (act)
+const act = (method, path, body) => { saved.push(body.route); p.routes = body.route ? { [body.model]: body.route } : {};
+  draw(); return Promise.resolve(true); };
+const loadHosts = () => {};
+const pick = (v) => all(routeRow({}, "standard", p, "z-ai/glm-5.3"), "select")[0].attrs.onchange({ target: { value: v } });
+const test = async () => {
+  const out = [];
+  for (const v of ["host", "price", "host", "auto"]) {
+    pick(v);
+    await new Promise((r) => setImmediate(r));
+    out.push([v, drawnAs, Boolean(S.routeHost["z-ai/glm-5.3"])]);
+  }
+  return [out, saved];
+};"""
+    steps, saved = node(code)
+    assert steps == [["host", "host", True], ["price", "price", False], ["host", "host", True], ["auto", "auto", False]]
+    assert saved == [{"priority": "price", "fp8": True}, None]
+
+
+def test_the_plain_http_question_takes_the_focus_once_not_at_every_draw():
+    """No is the button focused as the question appears. It was focused each time the page was drawn while the
+    question stood: the focus left a field being typed in (the next Space or Enter answered No), and the page went to
+    the question with every look, each 20 s (until Dec 2026)."""
+    code = script("inTheClear") + TREE + """
+const S = { clearAsked: "" };
+const act = () => Promise.resolve(true);
+const later = [];
+const setTimeout = (fn) => later.push(fn);
+const ask = { in_the_clear: "ask", clear_host: "http://192.168.1.50:8080" };
+const test = () => {
+  const out = [];
+  const draw = (pk, profile = "standard") => { inTheClear(pk, "custom", profile); later.splice(0).forEach((fn) => fn());
+    out.push(focused.length); };
+  draw(ask); draw(ask); draw(ask);                                   // drawn again and again: once
+  draw({ in_the_clear: "declined", clear_host: ask.clear_host });      // answered
+  draw(ask);                                                           // Ask me again: once more
+  draw({ ...ask, clear_host: "http://192.168.1.51:8080" });            // another address: its own question
+  return out;
+};"""
+    assert node(code) == [1, 1, 1, 1, 2, 3]
+
+
+def test_the_model_chosen_is_shown_as_chosen_also_where_its_choices_leave_it_out():
+    """A model its provider lists, but without what the choice asks of it (tool calls; for Images, that it sees, which
+    a provider of your own doesn't say): the list showed its first choice as if that were the one chosen."""
+    code = script("KINDS", "SESSIONS", "PROVIDERS", "ROLES", "providerSaid", "modelsSection") + TREE + """
+const S = { tab: "standard", models: { standard: [{ id: "stub/alpha", tools: true, vision: null },
+  { id: "stub/eyes", tools: true, vision: null }, { id: "stub/talks", tools: false, vision: null }] }, modelsError: {},
+  modelsLoading: {}, hosts: {}, customUrl: "" };
+const wantModels = () => {}, routeRow = () => null, providerRows = () => [], contextRows = () => [], searchPart = () => null;
+const chipOf = () => null, warningOf = () => null, serviceOf = () => "", tabs = () => null, providerName = () => "your provider";
+const modelLabel = (m) => m.id, act = () => Promise.resolve(true), render = () => {}, loadModels = () => {};
+const profile = (fields) => ({ kind: "standard", provider: "custom", model: "stub/alpha", opus_model: "stub/alpha",
+  fast_model: "stub/alpha", vision_model: "", reasoning: "low", web_search: "off", context: 200000, ...fields });
+const test = () => [{ vision_model: "stub/eyes" }, { model: "stub/talks" }, { opus_model: "stub/gone" }, {}].map((fields) =>
+  all(modelsSection({ start: "standard", config: { profiles: { standard: profile(fields) } } }), "select").slice(0, 4).map(chosen));"""
+    eyes, talks, gone, plain = node(code)
+    assert eyes[3] == [["stub/eyes", "stub/eyes"]]                           # listed: said as it is, not "no longer listed"
+    assert talks[0] == [["stub/talks", "stub/talks"]]
+    assert gone[1] == [["stub/gone", "stub/gone (no longer listed)"]]
+    assert plain == [[["stub/alpha", "stub/alpha"]]] * 3 + [[["", "None (a model that can't see is told so)"]]]
+
+
+def test_running_now_says_opus_only_of_the_opus_model():
+    code = script("PROVIDERS", "providerSaid", "shortModel", "sessionRuns") + "\nconst test = (s) => sessionRuns(s, 'private');"
+    assert run(code, [{"provider": "nanogpt", "models": ["private/glm-5-3", "private/glm-5-3", "private/deepseek-v4-1-flash"]}]) \
+        == ["Runs on NanoGPT: glm-5-3 (Quick: deepseek-v4-1-flash)"]
+
+
+def test_setup_says_what_chutes_is_for_by_the_kind_it_runs():
+    code = script("PROVIDERS", "providerSaid", "setupWhat") + "\nconst test = ([p, k]) => setupWhat(p, k);"
+    tee, standard, unsaid = run(code, [["chutes", "tee"], ["chutes", "standard"], ["chutes", None]])
+    assert tee == unsaid and tee.startswith("TEE sessions run on Chutes' -TEE models")
+    assert standard.startswith("Standard sessions run on Chutes, not private")
+
+
+def test_one_folder_chooser_at_a_time_and_a_fold_is_kept_only_as_the_user_leaves_it():
+    text = APP_JS.read_text(encoding="utf-8")
+    assert text.count('once("choose", () => guarded(async () => {') == 2 == text.count('api("POST", "/api/choose-folder"')
+    assert "if (e.target.open !== open) S.verifyOpen = e.target.open;" in text

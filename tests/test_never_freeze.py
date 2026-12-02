@@ -929,6 +929,37 @@ async def test_a_private_mode_attestation_is_given_a_limit_in_all_and_lets_go_of
         stuck.set()
 
 
+async def test_a_stop_pressed_while_a_check_still_reads_the_settings_stops_it(monkeypatch):
+    """The check's Stop was there only once the settings had been read (behind a keyring that doesn't answer, two
+    seconds): one pressed before stopped nothing, and the window said "Stopping…" until the check ended by itself."""
+    import asyncio
+
+    from daprivatecoder import config, manager
+    reading, go = threading.Event(), threading.Event()
+    load = config.load
+
+    def slow():
+        reading.set()
+        go.wait(10)
+        return load()
+    monkeypatch.setattr(manager.config, "load", slow)
+    began = []
+
+    async def never(self, cfg, model, service):
+        began.append(model)
+        await asyncio.sleep(30)
+    monkeypatch.setattr(manager.Manager, "_check", never)
+    m = manager.Manager()
+    checking = asyncio.create_task(m.check())
+    assert await asyncio.to_thread(reading.wait, 5)
+    m.stop_checks()                                     # pressed now, the settings still being read
+    go.set()
+    started = time.monotonic()
+    with pytest.raises(manager.UserError, match="The check was stopped"):
+        await asyncio.wait_for(checking, 5)
+    assert time.monotonic() - started < 2 and not m._stops
+
+
 def test_the_windows_check_has_a_stop():
     """Beside the spinner of each check under way: Stop asks the server to end it (manager.stop_checks), and a check
     stopped is said as that, not as a failure."""

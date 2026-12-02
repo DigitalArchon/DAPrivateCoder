@@ -95,3 +95,21 @@ async def test_setup_follows_its_kind_to_the_provider_settings_moved_it_to(windo
     await window_call(window, "POST", "/api/setup", {"provider": "anthropic"})
     st = (await window_call(window, "POST", "/api/profile", {"profile": "standard", "fields": {"provider": "openrouter"}}))[1]
     assert st["setup"] == "openrouter" and st["setup_key"]["provider"] == "openrouter"
+
+
+async def test_setup_follows_the_standard_kind_to_chutes_too(window, ring):
+    """Setup's OpenRouter, then Standard moved to Chutes in Settings (which Setup itself sets for TEE sessions, and
+    which serves standard ones too): Setup stayed OpenRouter's, to do for good, its key asked for and never found
+    (until Dec 2026). It is Chutes' now, for the standard kind, and done with Chutes' key."""
+    await window_call(window, "POST", "/api/setup", {"provider": "openrouter"})
+    await window_call(window, "POST", "/api/key", {"key": "sk-or-123456", "provider": "openrouter"})
+    st = (await window_call(window, "POST", "/api/profile", {"profile": "standard", "fields": {"provider": "chutes"}}))[1]
+    assert st["setup"] == "chutes" and st["setup_kind"] == "standard"
+    assert st["setup_key"]["provider"] == "chutes" and st["setup_ready"] is False
+    st = (await window_call(window, "POST", "/api/key", {"key": "cpk_123456", "provider": "chutes", "profile": "standard"}))[1]
+    assert st["setup_ready"] is True and st["setup_key"]["stored"] is True and st["ready"]["standard"] is True
+    # Setup's own Chutes is the TEE kind's, as before; and NanoGPT's has no kind of its own
+    st = (await window_call(window, "POST", "/api/setup", {"provider": "chutes"}))[1]
+    assert st["setup"] == "chutes" and st["setup_kind"] == "tee" and st["setup_ready"] is True
+    st = (await window_call(window, "POST", "/api/setup", {"provider": "nanogpt"}))[1]
+    assert st["setup"] == "nanogpt" and st["setup_kind"] == "" and st["setup_key"]["provider"] == "nanogpt"
