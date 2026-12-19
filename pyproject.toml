@@ -24,7 +24,7 @@ dependencies = [
     "brotli>=1.2.1",
     # The CA bundle httpx and tinfoil's requests trust. 2026.10.19 drops emSign ECC Root CA - G3,
     # whose eMudhra intermediates had recoverable keys (Oct 2026)
-    "certifi>=2026.10.19",
+    "certifi>=2026.11.20",
     # NanoGPT Private Mode (llm/private_mode.py): Tinfoil's attestation verifier and EHBP client.
     # Pinned exactly: they hold the plaintext. tinfoil asks only for tinfoil-ehbp>=0.3.0, so the
     # library that seals and opens the bodies, and the HPKE under it, are pinned too, at the
@@ -41,6 +41,11 @@ dependencies = [
     # floors keep it so (as DA Assistant's private-mode.in does)
     "pyasn1>=0.6.5",
     "dnspython>=2.9.0",
+    # urllib3, under tinfoil's requests and sigstore's TUF update: 2.8.1 fixes proxy headers sent on
+    # through a tunnel's redirect, repeated multi-member gzip, negative chunk sizes and a Brotli
+    # loop (GHSA-rhw4-jf8v-p749, GHSA-8qhf-47q9-4g2j, GHSA-3964-798m-7ccq, GHSA-c576-wqhc-7pm8;
+    # Dec 2026). certifi 2026.11.20 is the CA bundle of Dec 2026.
+    "urllib3>=2.8.1",
     # cryptography, which the TEE checks verify Intel's certificates and RedPill's receipts with and EHBP seals
     # with: both locks ship 50.0.2, and the floor keeps it so, as in the other DA apps (Nov 2026)
     "cryptography>=50.0.2",
