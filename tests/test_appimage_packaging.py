@@ -51,7 +51,7 @@ def test_both_locks_meet_every_floor_pyproject_sets():
     deps = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
     floors = [re.fullmatch(r"([A-Za-z0-9_.-]+)>=([0-9.]+)", d).groups() for d in deps if ">=" in d]
     assert ("pyasn1", "0.6.5") in floors and ("dnspython", "2.9.2") in floors
-    assert ("cryptography", "50.0.2") in floors
+    assert ("cryptography", "50.0.2") in floors and ("httpx2", "2.18.0") in floors
     for pins in (lock_pins(), uv_pins()):
         for name, floor in floors:
             if _name(name) in pins:
@@ -66,10 +66,13 @@ def _locked(name: str) -> dict[str, str]:
 
 def test_no_lock_has_a_version_the_dec_2026_advisories_name():
     """dnspython's WKS parser (GHSA-vvf4-9x63-8xvv, fixed in 2.9.2), opentelemetry-api's traceparent
-    parsing (GHSA-mf5v-w3w3-f6cg, 1.45.2) and setuptools' wheel install (GHSA-xmj3-9gf7-h52w, 84.1.0):
-    each lock that has one has it at or past the fix, and the build tools' *.in files floor setuptools
-    so that a relock keeps it there."""
-    fixed = {"dnspython": "2.9.2", "opentelemetry-api": "1.45.2", "setuptools": "84.1.0"}
+    parsing (GHSA-mf5v-w3w3-f6cg, 1.45.2), setuptools' wheel install (GHSA-xmj3-9gf7-h52w, 84.1.0) and
+    httpx2's line buffering, redirect headers and WebSocket fragments (GHSA-9333-m6rv-gmq9,
+    GHSA-5r6f-m46c-mphm, GHSA-3w8q-h8jv-vvhw, 2.18.0; its httpcore2 moves with it): each lock that has
+    one has it at or past the fix, and the build tools' *.in files floor setuptools so that a relock
+    keeps it there."""
+    fixed = {"dnspython": "2.9.2", "opentelemetry-api": "1.45.2", "setuptools": "84.1.0", "httpx2": "2.18.0",
+             "httpcore2": "2.18.0"}
     locks = {name: _locked(name) for name in ("requirements", "build-requirements", "sdists",
                                                "lock-requirements", "test-requirements")}
     locks["uv"] = uv_pins()
@@ -78,6 +81,7 @@ def test_no_lock_has_a_version_the_dec_2026_advisories_name():
             if name in pins:
                 assert _version(pins[name]) >= _version(version), f"{lock}: {name}=={pins[name]}"
     assert "dnspython" in locks["requirements"] and "dnspython" in locks["uv"]
+    assert "httpx2" in locks["requirements"] and "httpx2" in locks["uv"]
     assert "setuptools" in locks["build-requirements"] and "setuptools" in locks["lock-requirements"]
     for name in ("build-requirements", "lock-requirements"):
         assert re.search(r"^setuptools>=84\.1\.0$", (PACKAGING / f"{name}.in").read_text(), re.M), name

@@ -47,6 +47,12 @@ dependencies = [
     # loop (GHSA-rhw4-jf8v-p749, GHSA-8qhf-47q9-4g2j, GHSA-3964-798m-7ccq, GHSA-c576-wqhc-7pm8;
     # Dec 2026). certifi 2026.11.20 is the CA bundle of Dec 2026.
     "urllib3>=2.8.1",
+    # httpx2, the OpenAI SDK's HTTP library (a standard model's requests, llm/client.py): 2.18.0 bounds a
+    # line aiter_lines buffers, strips Proxy-Authorization on a redirect to another origin and joins a
+    # WebSocket message's fragments once (GHSA-9333-m6rv-gmq9, GHSA-5r6f-m46c-mphm, GHSA-3w8q-h8jv-vvhw;
+    # Dec 2026). The app reaches none of them (it reads the SDK's bytes itself, capped_lines; follows no
+    # redirect; opens no WebSocket), and the floor holds both locks past them all the same
+    "httpx2>=2.18.0",
     # cryptography, which the TEE checks verify Intel's certificates and RedPill's receipts with and EHBP seals
     # with: both locks ship 50.0.2, and the floor keeps it so, as in the other DA apps (Nov 2026)
     "cryptography>=50.0.2",

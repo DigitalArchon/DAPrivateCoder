@@ -325,3 +325,39 @@ async def test_what_the_sdk_reads_itself_is_capped_under_it_too():
     client = LLMClient("https://nano-gpt.com/api/v1", "k", sdk_http_client(
         "https://nano-gpt.com/api/v1", transport=httpx2.MockTransport(lambda r: httpx2.Response(200, content=small))))
     assert await client.complete("z-ai/glm-5.3", USER) == "fine"
+
+
+async def test_a_stream_through_the_sdks_httpx2_is_read_whole_and_capped_as_the_app_caps_it(monkeypatch):
+    """httpx2 2.18 (Dec 2026, GHSA-9333-m6rv-gmq9) holds a line its aiter_lines buffers to 1 MiB, and since 2.17 its
+    aread and aiter_lines reach the bytes another way. The app reads the SDK's stream as bytes itself (read_lines),
+    through capped_lines: a reply whose one line is longer than httpx2's own limit but within the app's is read
+    whole, as before, and one past the app's, compressed or not, is refused in the app's words, counted as decoded."""
+    import gzip
+
+    import httpx2
+
+    from daprivatecoder.llm import client as client_module
+    from daprivatecoder.llm.client import sdk_http_client
+    from daprivatecoder.llm.secure_http import ProviderError
+
+    long_text = "x" * (2 << 20)                     # one data line of over 2 MiB: past httpx2's 1 MiB, within 32 MiB
+    chunk = {**CHUNK, "choices": [{"index": 0, "delta": {"content": long_text}, "finish_reason": "stop"}]}
+    whole = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode()
+
+    async def arriving(body: bytes):                # as a reply arrives, a piece at a time
+        for at in range(0, len(body), 64 << 10):
+            yield body[at:at + (64 << 10)]
+
+    def answer(body: bytes, **headers):
+        return lambda request: httpx2.Response(200, content=arriving(body),
+                                               headers={"content-type": "text/event-stream", **headers})
+    base = "https://nano-gpt.com/api/v1"
+    client = LLMClient(base, "k", sdk_http_client(base, transport=httpx2.MockTransport(answer(whole))))
+    events = [e async for e in client.stream("z-ai/glm-5.3", USER)]
+    assert "".join(v for k, v in events if k == "text") == long_text and events[-1][0] == "done"
+
+    monkeypatch.setattr(client_module, "MAX_LINE_CHARS", 1 << 20)
+    for body, headers in ((whole, {}), (gzip.compress(whole), {"content-encoding": "gzip"})):
+        client = LLMClient(base, "k", sdk_http_client(base, transport=httpx2.MockTransport(answer(body, **headers))))
+        with pytest.raises(ProviderError, match="with no end"):
+            [e async for e in client.stream("z-ai/glm-5.3", USER)]
