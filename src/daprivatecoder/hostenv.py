@@ -8,7 +8,9 @@ before (user_env). From DA Vibe Manager's hostenv.py."""
 from __future__ import annotations
 
 import os
-import threading
+import shlex
+import shutil
+import subprocess
 
 # where the system keeps its GObject introspection typelibs (Fedora, Debian/Ubuntu, Arch)
 HOST_TYPELIB_DIRS = ("/usr/lib64/girepository-1.0", "/usr/lib/x86_64-linux-gnu/girepository-1.0",
@@ -56,45 +58,42 @@ def _as_it_was(base, extra: dict[str, str]) -> dict[str, str]:
     return env
 
 
-_ENVIRON = threading.Lock()
+def _browsers(url: str, env: dict[str, str]) -> list[list[str]]:
+    """What opens `url` in the user's browser, as their environment `env` names it: each of BROWSER's commands (as
+    webbrowser reads it: %s for the address, else it goes last), then xdg-open. (DA Vibe Manager's hostenv.)"""
+    found = []
+    for entry in (env.get("BROWSER") or "").split(os.pathsep):
+        try:
+            parts = shlex.split(entry)
+        except ValueError:
+            continue
+        if parts and shutil.which(parts[0], path=env.get("PATH")):
+            found.append([a.replace("%s", url) for a in parts] if any("%s" in a for a in parts) else [*parts, url])
+    opener = shutil.which("xdg-open", path=env.get("PATH"))
+    if opener:
+        found.append([opener, url])
+    return found
 
 
-def _set(values: dict[str, str | None]) -> None:
-    for name, value in values.items():
-        if value is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = value
-
-
-def _sealed(name: str) -> bool:
-    """Whether no_telemetry.seal() takes the variable `name` out of the environment or sets it."""
-    from . import no_telemetry
-    return name in no_telemetry.OFF or name in no_telemetry.INJECTED or any(
-        name.startswith(key) if key.endswith("_") else name == key for key in no_telemetry.SWITCHES)
+def _launch(argv: list[str], env: dict[str, str]) -> bool:
+    """`argv` started on its own, in a session of its own, with `env`, and never waited for: whether it could be
+    started. What it prints goes where this process's does, as webbrowser's browsers' did."""
+    try:
+        subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError:
+        return False
+    return True
 
 
 def open_url(url: str) -> bool:
-    """webbrowser.open(`url`), the browser it starts given what set_for_self changed as it was (GTK_USE_PORTAL
-    above all: this process's 0, which the portal's refusal of an undumpable process needs, would have the
-    browser's own file dialogs skip the portal the desktop asks for), and the user's own telemetry settings as
-    they were (user_env's rule: the browser is the user's). webbrowser takes no environment of its own: the
-    variables are put back for the call, under a lock, and set again after it. The cross-app standard, Nov 2026."""
-    import webbrowser
-
-    from . import no_telemetry
-
-    with _ENVIRON:
-        # and the user's own telemetry settings, as they were before the app sealed its own environment
-        # (no_telemetry.user_environment): each variable seal() takes out or sets, put back as the user had it for
-        # the call, and nothing else
-        before = no_telemetry.user_environment()
-        theirs: dict[str, str | None] = {name: before.get(name) for name in set(before) | set(os.environ)
-                                         if _sealed(name) and before.get(name) != os.environ.get(name)}
-        theirs.update(ORIGINAL)
-        mine = {name: os.environ.get(name) for name in theirs}
-        _set(theirs)
-        try:
-            return webbrowser.open(url)
-        finally:
-            _set(mine)
+    """The user's browser on `url`, started as the user's editor and terminal are: BROWSER's command, else xdg-open
+    (_browsers), with the user's own environment (user_env: as it was before no_telemetry.seal(), an OTEL_ setting of
+    theirs included, and what set_for_self changed for this process as it was, GTK_USE_PORTAL above all), never waited
+    for. Whether one could be started: where there is none, False, and the caller says so (app.main prints the
+    address). Until Dec 2026 webbrowser.open started it with this process's own environment, put back for the call:
+    os.environ changed under the server's and the workers' threads, which a setenv while another thread reads the
+    environment can crash. After seal() nothing here writes to os.environ."""
+    if str(url).startswith("-"):                # never an option of the opener's
+        return False
+    env = user_env()
+    return any(_launch(argv, env) for argv in _browsers(str(url), env))

@@ -213,20 +213,64 @@ def test_the_users_own_claude_code_run_as_usual_keeps_their_environment_end_to_e
     assert sealed.returncode == 0 and "sends no telemetry" in sealed.stdout
 
 
-def test_the_browser_gets_the_users_own_telemetry_settings_for_the_call_alone(monkeypatch):
-    """webbrowser takes no environment of its own: for the call, each variable seal() took out or set is put back as
-    the user had it (and what set_for_self changed), and set again after; nothing else is touched."""
-    import webbrowser
-    monkeypatch.setattr(no_telemetry, "_BEFORE", {**os.environ, "OTEL_EXPORTER_OTLP_ENDPOINT": "http://theirs.example",
-                                                  "DO_NOT_TRACK": "0", "SOMETHING_ELSE": "kept as it is now"})
-    monkeypatch.delenv("SOMETHING_ELSE", raising=False)
-    seen = []
-    monkeypatch.setattr(webbrowser, "open", lambda url: seen.append(dict(os.environ)) or True)
-    assert hostenv.open_url("http://127.0.0.1:1/#c=x")
-    [env] = seen
+def test_the_browser_is_started_with_the_users_own_environment(monkeypatch, tmp_path):
+    """The user's browser, as their editor and terminal: BROWSER's command as their environment names it, else
+    xdg-open, started with their environment (an OTEL_ setting of theirs included), never waited for; with neither,
+    no browser is started and the caller says so."""
+    theirs = {k: v for k, v in os.environ.items() if k not in no_telemetry.OFF}     # as it was before any seal
+    (tmp_path / "bin").mkdir()
+    for name in ("their-browser", "xdg-open"):
+        (tmp_path / "bin" / name).write_text("#!/bin/sh\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    monkeypatch.setattr(no_telemetry, "_BEFORE", {**theirs, "OTEL_EXPORTER_OTLP_ENDPOINT": "http://theirs.example",
+                                                  "DO_NOT_TRACK": "0", "BROWSER": "their-browser --new-tab %s",
+                                                  "PATH": str(tmp_path / "bin"), "APPDIR": "/tmp/.mount_x"})
+    started = []
+
+    class Popen:
+        def __init__(self, argv, env=None, **kw):
+            started.append((argv, env, kw))
+    monkeypatch.setattr(hostenv.subprocess, "Popen", Popen)
+    assert hostenv.open_url("http://127.0.0.1:1/#c=x") is True
+    [(argv, env, kw)] = started
+    assert argv == ["their-browser", "--new-tab", "http://127.0.0.1:1/#c=x"]
     assert env["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://theirs.example" and env["DO_NOT_TRACK"] == "0"
-    assert "SOMETHING_ELSE" not in env
-    assert "OTEL_EXPORTER_OTLP_ENDPOINT" not in os.environ and os.environ["DO_NOT_TRACK"] == "1"     # sealed again
+    assert "APPDIR" not in env and "OTEL_SDK_DISABLED" not in env
+    assert kw["start_new_session"] and "cwd" not in kw                 # on its own, never waited for
+    started.clear()
+    monkeypatch.setitem(no_telemetry._BEFORE, "BROWSER", "")
+    assert hostenv.open_url("http://127.0.0.1:1/#c=y") is True
+    assert started[0][0] == [str(tmp_path / "bin" / "xdg-open"), "http://127.0.0.1:1/#c=y"]
+    monkeypatch.setitem(no_telemetry._BEFORE, "PATH", str(tmp_path / "nothing"))
+    assert hostenv.open_url("http://127.0.0.1:1/#c=z") is False
+    assert hostenv.open_url("--new-window") is False                    # never an option of the opener's
+
+
+def test_nothing_writes_to_the_environment_after_the_seal_on_the_way_to_a_browser(monkeypatch):
+    """After seal(), os.environ is never changed again: a setenv while another thread (the window's server, a
+    session's proxy, a worker) reads the environment can crash the process. Every write to it goes through putenv or
+    unsetenv: both refuse here while the window opens the browser, by its own opener and by open_url."""
+    from unittest import mock
+
+    from daprivatecoder import app
+    from daprivatecoder.server import Launches
+    writes = []
+
+    def refused(*args):
+        writes.append(args)
+        raise AssertionError(f"the environment written to: {args}")
+    started = []
+    monkeypatch.setattr(hostenv, "_browsers", lambda url, env: [["xdg-open", url]])
+    monkeypatch.setattr(hostenv.subprocess, "Popen", lambda argv, env=None, **kw: started.append(env))
+    # for the calls alone (pytest itself writes PYTEST_CURRENT_TEST around each test)
+    with mock.patch.object(os, "putenv", refused), mock.patch.object(os, "unsetenv", refused):
+        assert app.browser_opener(8123, Launches())() is True
+        assert hostenv.open_url("http://127.0.0.1:1/") is True
+    assert writes == [] and len(started) == 2
+    # and the sentinel works: a write in its place is caught
+    with mock.patch.object(os, "putenv", refused), pytest.raises(AssertionError, match="written to"):
+        os.environ["SOME_NAME"] = "x"
+    os.environ.pop("SOME_NAME", None)
 
 
 # ---------------------------------------------------------------- what is shipped

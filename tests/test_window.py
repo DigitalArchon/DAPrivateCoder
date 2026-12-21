@@ -121,20 +121,21 @@ async def test_only_the_window_gets_in(window):
 def test_the_browser_is_opened_on_a_one_time_code_never_the_token(monkeypatch):
     """A browser's command line shows every user of this computer what it was opened with: it was the token
     (?t=…), which gave them the window for as long as it ran. (DA Vibe Manager's test, 41f957d.)"""
-    import webbrowser
-
+    from daprivatecoder import hostenv
     from daprivatecoder.app import browser_opener
     from daprivatecoder.server import Launches
 
     opened, launches = [], Launches()
-    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(hostenv, "_browsers", lambda url, env: [["xdg-open", url]])
+    monkeypatch.setattr(hostenv, "_launch", lambda argv, env: opened.append(argv[-1]) or True)
     assert browser_opener(8123, launches)()
     assert browser_opener(8123, launches)()                    # a second launch: a code of its own
     assert all(u.startswith("http://127.0.0.1:8123/#c=") and "t=" not in u for u in opened)
     first, second = (u.split("#c=")[1] for u in opened)
     assert first != second and launches.take(second) and launches.take(first)
     assert not launches.take(first)                             # once
-    monkeypatch.setattr(webbrowser, "open", lambda url: False)   # no browser to start: said (app.main prints the address)
+    # no browser to start (no BROWSER, no xdg-open): said (app.main prints the address)
+    monkeypatch.setattr(hostenv, "_browsers", lambda url, env: [])
     assert not browser_opener(8123, launches)()
 
 

@@ -22,24 +22,26 @@ def test_a_desktop_that_asks_for_no_portal_is_left_as_it_is(monkeypatch):
 
 
 def test_the_browser_the_app_opens_gets_the_desktops_choice_and_the_app_keeps_its_own(monkeypatch):
-    """webbrowser starts the browser with this process's environment, GTK_USE_PORTAL=0 among it, which the
-    browser's own dialogs would then follow: the browser gets what the desktop asked for (hostenv.open_url),
-    and the app's own 0 stands again once it has started. The cross-app standard, Nov 2026."""
-    import webbrowser
-
+    """The browser was started with this process's environment, GTK_USE_PORTAL=0 among it, which the browser's own
+    dialogs would then follow: it is started with the user's own (hostenv.open_url, hostenv.user_env), where what the
+    desktop asked for stands, and this process's 0 is never touched. The cross-app standard, Nov 2026."""
     monkeypatch.setattr(hostenv, "ORIGINAL", {})
     monkeypatch.setenv("GTK_USE_PORTAL", "1")
     app.own_dialogs()
     seen = []
-    monkeypatch.setattr(webbrowser, "open", lambda url: seen.append((url, app.os.environ.get("GTK_USE_PORTAL"))) or True)
+
+    class Popen:
+        def __init__(self, argv, env=None, **kw):
+            seen.append((argv[-1], env.get("GTK_USE_PORTAL")))
+    monkeypatch.setattr(hostenv.subprocess, "Popen", Popen)
+    monkeypatch.setattr(hostenv, "_browsers", lambda url, env: [["xdg-open", url]])
     opener = app.browser_opener(4321, type("L", (), {"new": staticmethod(lambda: "code")})())
     assert opener() is True
     assert seen == [("http://127.0.0.1:4321/#c=code", "1")]
     assert app.os.environ["GTK_USE_PORTAL"] == "0"
-    # one that failed to start puts it back too
-    monkeypatch.setattr(webbrowser, "open", lambda url: (_ for _ in ()).throw(OSError("no browser")))
-    try:
-        hostenv.open_url("http://127.0.0.1:1/")
-    except OSError:
-        pass
+    # one that fails to start is said so (False), and leaves this process's as it was
+    def fails(argv, **kw):
+        raise OSError("no browser")
+    monkeypatch.setattr(hostenv.subprocess, "Popen", fails)
+    assert hostenv.open_url("http://127.0.0.1:1/") is False
     assert app.os.environ["GTK_USE_PORTAL"] == "0"
