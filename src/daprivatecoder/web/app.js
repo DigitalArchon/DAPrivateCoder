@@ -187,9 +187,11 @@ const keyName = (id) => (PROVIDERS[id] && PROVIDERS[id].own ? "provider's" : pro
 // "chutes", or "" for NanoGPT's own), whichever provider names it
 const serviceOf = (st, kind) => ((st && st.services) || {})[kind] || "";
 // what a kind of session is, on the service its address is: Tinfoil's private sessions are end-to-end encrypted
-// straight to Tinfoil; Chutes' TEE sessions end-to-end encrypted to a Chutes instance, with partial privacy
+// straight to Tinfoil, post-quantum (its V3 attestation's ML-KEM-768 with X25519 key); Chutes' TEE sessions end-to-end
+// encrypted to a Chutes instance, with partial privacy
 const SEALED_KINDS = {
-  "private:tinfoil": { chip: ["private", "end-to-end encrypted (Tinfoil)"], models: "Tinfoil's models (end-to-end encrypted)" },
+  "private:tinfoil": { chip: ["private", "end-to-end encrypted (Tinfoil, post-quantum)"],
+    models: "Tinfoil's models (end-to-end encrypted, post-quantum)" },
   "tee:chutes": { chip: ["tee", "end-to-end encrypted (Chutes, partial)"],
     models: "Chutes' -TEE models (end-to-end encrypted, partial privacy)" },
 };
@@ -209,13 +211,16 @@ function providerName(st, profile) {
 function leadOf(st, kind) {
   if (kind === "private" && serviceOf(st, kind) === "tinfoil") return "Requests are encrypted on this computer so that "
     + "only Tinfoil's verified router enclave can read them, and sent straight to Tinfoil, over a connection pinned to the "
-    + "enclave's verified key (preliminary). Tinfoil sees your account, the model, timing and sizes, never the text.";
+    + "enclave's verified key (preliminary). The enclave is verified with Tinfoil's V3 attestation, checked on this "
+    + "computer, and requests are sealed post-quantum (ML-KEM-768 with X25519) where it offers that, as it does now. "
+    + "Tinfoil sees your account, the model, timing and sizes, never the text.";
   if (kind === "tee" && serviceOf(st, kind) === "chutes") return "Chutes' -TEE models (preliminary). Each request is "
     + "encrypted on this computer to the key of one Chutes instance whose Intel TDX attestation, for our nonce, binds that "
     + "key, whose GPUs NVIDIA vouches for, and whose VM image is one Chutes publishes. Replies stream, each piece held to "
     + "its number.";
   if (kind === "private") return "Requests are encrypted on this computer so that only a verified enclave can read them. "
-    + "NanoGPT passes them on but can't read them.";
+    + "NanoGPT passes them on but can't read them. They are sealed with X25519, not post-quantum: NanoGPT's relay offers "
+    + "Tinfoil's older attestation only, which has no post-quantum key.";
   if (kind === "tee") return "NanoGPT's TEE models, which run in secure enclaves (Intel TDX with NVIDIA GPUs). "
     + "DA Private Coder verifies each enclave before sending it anything, and again every 15 minutes. For most of "
     + "them, the enclave verified is RedPill's gateway, which passes requests on to the machine that runs the model: "
@@ -788,7 +793,7 @@ function modelsSection(st) {
   });
   const prices = "Prices per million tokens: input / cached input / output";
   const sealedBy = serviceOf(st, tab);
-  const lead = sealedBy === "tinfoil" ? `Tinfoil's models, every one end-to-end encrypted. ${prices}, as Tinfoil lists them.`
+  const lead = sealedBy === "tinfoil" ? `Tinfoil's models, every one end-to-end encrypted, post-quantum. ${prices}, as Tinfoil lists them.`
     : sealedBy === "chutes" && tab === "tee" ? `Chutes' -TEE models, every one end-to-end encrypted (partial privacy). ${prices}.`
     : sealedBy === "chutes" ? `Chutes' models that support tool calls: its -TEE ones (marked 🔐) end-to-end encrypted with `
       + `partial privacy, the others in the clear. ${prices}.`
@@ -868,7 +873,8 @@ function sentChip(r) {
       replyTip(r) + (r.reply_detail ? ` (${r.reply_detail})` : "") + (up && up.words ? `\n\n${up.words}` : "")];
   }
   const [chip, how] = SENT[r.sent] || SENT[""];
-  return [chip, how + (r.sent === "sealed" && r.service === "tinfoil" ? " (Tinfoil)" : ""),
+  const suite = r.sent === "sealed" && r.sealing ? ` · ${suiteWords(r)}` : "";
+  return [chip, how + suite + (r.sent === "sealed" && r.service === "tinfoil" ? " (Tinfoil)" : ""),
     r.sent === "tee" ? TEE_UNPROVEN : r.sent === "chutes" ? chutesTip() : ""];
 }
 
@@ -889,12 +895,23 @@ function replyTip(r) {
     + "attested gateway." + TEE_CLEAR;
 }
 
+// The suite a sealed request went with, or an attestation's key seals with (llm/tinfoil_v3.py): Tinfoil V3's hpke-pq
+// key, ML-KEM-768 with X25519, post-quantum (Tinfoil's direct path), or an X25519 key alone (NanoGPT's relay's; and
+// any attestation or request logged before Dec 2026, which names none: "" then, for a request, said as nothing)
+const POST_QUANTUM = "mlkem768-x25519";
+function suiteWords(it) {
+  return it.sealing === POST_QUANTUM || it.post_quantum === true ? "post-quantum" : "X25519 only";
+}
+
 // where a request went, in words, after its chip. A TEE one reached the attested enclave only as far as its reply's
 // check shows (SealedLore's, Nov 11 2026): NanoGPT routes each request, and only a record the attested key signed
 // shows that enclave received it. For most TEE models the enclave attested is RedPill's gateway ("attested")
 function whereItWent(last) {
-  if (last.sent === "sealed") return last.service === "tinfoil" ? "end-to-end encrypted, straight to Tinfoil's verified router"
-    : "end-to-end encrypted, to the verified enclave";
+  if (last.sent === "sealed") {
+    const suite = last.sealing ? `, ${suiteWords(last)}` : "";
+    return (last.service === "tinfoil" ? "end-to-end encrypted, straight to Tinfoil's verified router"
+      : "end-to-end encrypted, to the verified enclave") + suite;
+  }
   if (last.sent === "chutes") return "end-to-end encrypted, to an attested Chutes instance (partial privacy)";
   if (last.sent === "tee") {
     if (["verified", "signed"].includes(last.reply)) {
@@ -1101,6 +1118,18 @@ function stopButton() {
     S.stopping ? "Stopping…" : "Stop");
 }
 
+// what Tinfoil's router's last check was, and how a session checks it (llm/tinfoil_direct.py): Tinfoil's V3
+// document, from the endpoint's own host and checked on this computer, then the connection pinned to the TLS key it
+// binds; done again once five minutes old, or once past the time the document says it holds until
+function tinfoilChecked(ta) {
+  const at = ta.t ? ta.t.slice(0, 16).replace("T", " ") : "";
+  const until = ta.expires_at ? ` It holds until ${ta.expires_at.slice(0, 16).replace("T", " ")} UTC.` : "";
+  return `Last checked ${at}.${until} A session on Tinfoil checks it before sending anything: Tinfoil's V3 attestation, `
+    + "fetched from Tinfoil's own address without your key and checked on this computer, then each request sealed to "
+    + "the key it names (post-quantum where it offers that) over a connection pinned to its attested TLS key. It is "
+    + "checked again once five minutes old, or sooner once past the time it holds until.";
+}
+
 function verifySection(st) {
   const a = st.attestation;
   const tee = st.config && st.config.profiles.tee;
@@ -1120,9 +1149,8 @@ function verifySection(st) {
   });
   const ta = st.tinfoil_attestation;
   const tinfoil = serviceOf(st, "private") === "tinfoil" || ta ? [h("div", { class: "small muted spaced" }, "Tinfoil (preliminary)"),
-    ta ? h("div", { class: "attest" }, h("div", {}, h("span", { class: "chip ok" }, "verified"), " ", ta.summary),
-      h("div", { class: "small muted" }, `Last checked ${ta.t ? ta.t.slice(0, 16).replace("T", " ") : ""}. A session on Tinfoil `
-        + "checks it before sending anything, from Tinfoil's own bundle, and pins the connection to its attested key."),
+    ta ? h("div", { class: "attest" }, h("div", {}, h("span", { class: "chip ok" }, `verified · ${suiteWords(ta)}`), " ", ta.summary),
+      h("div", { class: "small muted" }, tinfoilChecked(ta)),
       ta.key_sha256 ? h("div", { class: "fingerprint" }, `Router key fingerprint (SHA-256): ${ta.key_sha256}`) : null)
       : h("p", { class: "lead" }, "Not checked yet. A session on Tinfoil checks it before sending anything. You can also check it now (free, no key)."),
     h("div", { class: "row" }, h("button", { disabled: Boolean(S.checking), onclick: () => run("", "tinfoil") },
@@ -1150,7 +1178,7 @@ function verifySection(st) {
       `${said} · TEE: ${(st.tee_attestations || []).length ? "checked" : "none checked"}`))),
     h("div", { class: "small muted" }, "Private models"),
     a ? h("div", { class: "attest" },
-      h("div", {}, h("span", { class: "chip ok" }, "verified"), " ", a.summary),
+      h("div", {}, h("span", { class: "chip ok" }, `verified · ${suiteWords(a)}`), " ", a.summary),
       h("div", { class: "small muted" }, `Last checked ${a.t ? a.t.slice(0, 16).replace("T", " ") : ""}. Every session also checks it before sending anything, and every five minutes after that.`),
       a.key_sha256 ? h("div", { class: "fingerprint" }, `Enclave key fingerprint (SHA-256): ${a.key_sha256}`) : null)
       : h("p", { class: "lead" }, "Not checked yet. Every session checks it before sending anything. You can also check it now (free)."),

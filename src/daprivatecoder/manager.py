@@ -19,6 +19,7 @@ from .config import ConfigError
 from .llm import capabilities, routes
 from .llm.client import is_tee
 from .llm.private_mode import Enclave, list_private_models, offers_private_mode, relay_url
+from .llm.tinfoil_v3 import MLKEM768_X25519
 from .netpolicy import shown
 from .search import NAMES as SEARCH_NAMES
 
@@ -288,6 +289,8 @@ class Manager:
                          "asked_for": r.get("asked_for", ""), "sent": sent, "sealed": sent in ("sealed", "chutes"),
                          "check": bool(r.get("check")), "effort": r.get("effort", ""),
                          "service": r.get("service", ""),
+                         # the suite a sealed request went with (proxy.sealing_of): "" where it wasn't kept
+                         "sealing": r.get("sealing", "") if sent == "sealed" else "",
                          "status": r.get("status", ""),
                          # no usage (refused, failed, a search): no tokens, rather than none
                          "input": u.get("input", 0) + u.get("cache_read", 0) if u else None,
@@ -308,7 +311,12 @@ class Manager:
                 found = r
         if not found:
             return None
-        return {k: found.get(k) for k in ("t", "summary", "hardware", "release", "latest", "key_sha256", "enclave")}
+        # the suite its key seals with: a line logged before Dec 2026 names none, and was X25519 (the relay's key, and
+        # Tinfoil's direct path's until its V3 attestation)
+        sealing = found.get("sealing") if isinstance(found.get("sealing"), str) and found.get("sealing") else "x25519"
+        return {**{k: found.get(k) for k in ("t", "summary", "hardware", "release", "latest", "key_sha256", "enclave",
+                                              "expires_at")},
+                "sealing": sealing, "post_quantum": sealing == MLKEM768_X25519}
 
     def tee_attestations(self) -> list[dict]:
         """Each TEE model's last attestation (the newest first): what was found, or why it didn't hold. One that
@@ -503,7 +511,7 @@ class Manager:
             return {"t": r.get("t", "")[:19].replace("T", " "), "model": r.get("model", ""),
                     "asked_for": r.get("asked_for", ""), "sent": _sent(r), "status": r.get("status"),
                     "error": str(r.get("error") or "")[:300], "provider": r.get("provider", ""),
-                    "service": r.get("service", ""),
+                    "service": r.get("service", ""), "sealing": r.get("sealing", "") if _sent(r) == "sealed" else "",
                     # what the TEE model's attestation was of ("gateway": RedPill's), for the window
                     "attested": r.get("attested", ""), **_reply_of(r, checks)}
 
@@ -828,23 +836,22 @@ class Manager:
         except Exception as e:  # noqa: BLE001 - said as it is
             self.log.write("attested", error=str(e)[:300])
             raise UserError(f"The enclave couldn't be verified: {e}") from None
-        self.log.write("attested", enclave=att.enclave, hardware=att.hardware, release=att.release_tag,
-                       digest=att.release_digest, latest=att.latest_release, latest_checked=att.latest_checked,
-                       key_sha256=att.hpke_key_sha256, summary=att.summary)
+        from .proxy import attested_line
+        self.log.write("attested", **attested_line(att))
         return self.last_attestation() or {}
 
     async def check_tinfoil(self) -> dict:
-        """Tinfoil's router attested now, from Tinfoil's own bundle and Sigstore's record (no key is sent), as a
-        session on Tinfoil does before it sends anything (llm/tinfoil_direct.py)."""
+        """Tinfoil's router attested now, from its own V3 document, checked on this computer by Tinfoil's verifier in a
+        process of its own (no key is sent), as a session on Tinfoil does before it sends anything
+        (llm/tinfoil_direct.py)."""
         from .llm.tinfoil_direct import TinfoilState
+        from .proxy import attested_line
         try:
             att = (await TinfoilState(providers.TINFOIL_BASE_URL).enclave.current()).attestation
         except Exception as e:  # noqa: BLE001 - said as it is
             self.log.write("attested", service="tinfoil", error=str(e)[:300])
             raise UserError(f"Tinfoil's router couldn't be verified: {e}") from None
-        self.log.write("attested", service="tinfoil", enclave=att.enclave, hardware=att.hardware,
-                       release=att.release_tag, digest=att.release_digest, latest=att.latest_release,
-                       latest_checked=att.latest_checked, key_sha256=att.hpke_key_sha256, summary=att.summary)
+        self.log.write("attested", service="tinfoil", **attested_line(att))
         return self.last_attestation("tinfoil") or {}
 
     async def check_chutes(self, model: str) -> dict:

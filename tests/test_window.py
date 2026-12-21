@@ -330,7 +330,9 @@ async def test_models_and_the_enclave_from_nanogpts_public_lists(window, monkeyp
         class attestation:
             enclave, hardware, release_tag, release_digest = "inference.tinfoil.sh", "AMD SEV-SNP", "v0.0.170", "d" * 64
             latest_release, latest_checked, hpke_key_sha256 = "", True, "ab" * 32
-            summary = "inference.tinfoil.sh runs tinfoilsh/confidential-model-router v0.0.170 (latest release)"
+            sealing, expires_at = "x25519", ""                  # the relay's key (private_mode.Attestation)
+            summary = ("inference.tinfoil.sh runs tinfoilsh/confidential-model-router v0.0.170 (latest release); sealed "
+                       "with X25519 (not post-quantum)")
 
     class Enclave:
         def __init__(self, relay, verifier=None):
@@ -342,6 +344,7 @@ async def test_models_and_the_enclave_from_nanogpts_public_lists(window, monkeyp
     monkeypatch.setattr(manager, "Enclave", Enclave)
     att = (await call(app, "POST", "/api/check", {}))[1]["attestation"]
     assert att["hardware"] == "AMD SEV-SNP" and att["key_sha256"] == "ab" * 32
+    assert (att["sealing"], att["post_quantum"]) == ("x25519", False)
     assert (await call(app, "GET", "/api/state"))[1]["attestation"]["release"] == "v0.0.170"
 
 
@@ -447,6 +450,27 @@ async def test_a_tee_request_with_no_reply_to_check_is_never_said_to_be_checked_
                                                      "folder": str(tmp_path), "editors": [], "started": 1}))
     [s] = (await call(app, "GET", "/api/state"))[1]["sessions"]
     assert (s["last"]["sent"], s["last"]["reply"], s["last"]["attested"]) == ("tee", "checking", "gateway")
+
+
+def test_enclave_checks_say_which_suite_each_key_seals_with(tmp_path):
+    """The window's Enclave checks (manager.last_attestation): the suite each attested key seals with, post-quantum
+    for Tinfoil V3's on the direct path, X25519 for NanoGPT's relay's, and for a line logged before Dec 2026, which
+    names none (it was X25519 then on both paths); a V3 attestation also says until when it holds."""
+    from daprivatecoder import config
+    from daprivatecoder.usagelog import UsageLog
+    log = UsageLog(config.state_dir() / "requests.log", "s1")
+    log.write("attested", enclave="inference.tinfoil.sh", summary="older", key_sha256="a" * 64)
+    log.write("attested", service="tinfoil", enclave="inference.tinfoil.sh", summary="older", key_sha256="b" * 64)
+    m = manager.Manager()
+    assert (m.last_attestation()["sealing"], m.last_attestation()["post_quantum"]) == ("x25519", False)
+    assert m.last_attestation("tinfoil")["sealing"] == "x25519"
+    log.write("attested", service="tinfoil", enclave="inference.tinfoil.sh", summary="v3", key_sha256="c" * 64,
+              sealing="mlkem768-x25519", expires_at="2026-12-26T20:19:30Z")
+    log.write("attested", enclave="inference.tinfoil.sh", summary="relay", key_sha256="d" * 64, sealing="x25519")
+    tinfoil, relay = m.last_attestation("tinfoil"), m.last_attestation()
+    assert (tinfoil["sealing"], tinfoil["post_quantum"], tinfoil["expires_at"]) == ("mlkem768-x25519", True,
+                                                                                    "2026-12-26T20:19:30Z")
+    assert (relay["summary"], relay["post_quantum"], relay["expires_at"]) == ("relay", False, None)
 
 
 async def test_enclave_checks_say_what_was_attested_and_what_is_someones_word(window, monkeypatch):

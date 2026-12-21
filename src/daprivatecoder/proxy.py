@@ -564,6 +564,22 @@ def upstream_view(upstream) -> dict:
     return upstream.to_dict()
 
 
+def attested_line(att: Attestation) -> dict:
+    """An attestation that held, as the request log keeps it (the window's Enclave checks read it back:
+    manager.last_attestation): with the suite its key seals with ("x25519", NanoGPT's relay's; "mlkem768-x25519",
+    post-quantum, Tinfoil V3's on the direct path) and, for a V3 one, until when it holds."""
+    return {"enclave": att.enclave, "hardware": att.hardware, "release": att.release_tag, "digest": att.release_digest,
+            "latest": att.latest_release, "latest_checked": att.latest_checked, "key_sha256": att.hpke_key_sha256,
+            "summary": att.summary, "sealing": att.sealing, **({"expires_at": att.expires_at} if att.expires_at else {})}
+
+
+def sealing_of(client) -> dict:
+    """The suite a sealed request went with (its client's `last_sealing`: llm/tinfoil_v3.py), for its log line; {}
+    for a client that names none (Chutes', a plain one)."""
+    suite = getattr(client, "last_sealing", None)
+    return {"sealing": suite} if isinstance(suite, str) and suite else {}
+
+
 def as_sent(rec: dict, ended: dict) -> dict:
     """A TEE request's log line as it went. One whose whole reply never came (refused, stopped, cut short) has no
     check coming (Proxy._check_later), so it names none: it was "checking" for ever, and the window marked it so.
@@ -1002,9 +1018,7 @@ class Proxy:
             self.log.write(kind, **fields)
 
     def _attested(self, att: Attestation, service: str = "") -> None:
-        self._record("attested", enclave=att.enclave, hardware=att.hardware, release=att.release_tag,
-                     digest=att.release_digest, latest=att.latest_release, latest_checked=att.latest_checked,
-                     key_sha256=att.hpke_key_sha256, summary=att.summary, **({"service": service} if service else {}))
+        self._record("attested", **attested_line(att), **({"service": service} if service else {}))
 
     async def _attest_tee(self, model: str) -> dict:
         """Nothing goes to a TEE model whose enclave hasn't attested (llm/tee.py); an attestation older
@@ -1245,8 +1259,9 @@ class Proxy:
             self._record("vision", model=model, tier=tier, status=502, error=shown_error(e)[:300])
             raise
         usage = getattr(client, "last_usage", None)
-        self._record("vision", **as_sent(rec, ended), sealed=self.privacy(model).sealed, status=200,
-                     seconds=round(time.monotonic() - started, 2),
+        sealed = self.privacy(model).sealed
+        self._record("vision", **as_sent(rec, ended), sealed=sealed, **(sealing_of(client) if sealed else {}),
+                     status=200, seconds=round(time.monotonic() - started, 2),
                      **({"usage": await self._priced(model, openai_usage(usage), tier)} if usage else {}))
         self._check_later(model, check, ended, rec)
         return text.strip()
@@ -1278,7 +1293,7 @@ class Proxy:
                 pass                                    # the first request attests again, and says why it can't
         if self.service == "tinfoil":
             try:
-                await self._tinfoil().enclave.current()     # keyless: Tinfoil's bundle, checked here
+                await self._tinfoil().enclave.current()     # keyless: its V3 document, checked here
             except Exception as e:  # noqa: BLE001 - the first request attests again, and says why it can't
                 self._record("attested", service="tinfoil", error=str(e)[:300])
         for provider in self._caps_loaders:
@@ -1421,8 +1436,8 @@ class Proxy:
 
         async def done(stats: dict, status: int, **extra) -> None:
             usage = stats.get("usage")
-            self._record("request", **as_sent(rec, ended), status=status, seconds=round(time.monotonic() - started, 2),
-                         **extra,
+            self._record("request", **as_sent(rec, ended), **(sealing_of(client) if rec["sealed"] else {}),
+                         status=status, seconds=round(time.monotonic() - started, 2), **extra,
                          **({"usage": await self._priced(model, openai_usage(usage), tier)} if usage else {}))
 
         try:

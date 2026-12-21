@@ -344,7 +344,7 @@ def _check(args) -> int:
             print(line(m, capabilities.lookup(caps, m) or {}) + ("  (not offered now)" if m in missing else ""))
         return 1 if missing else 0
     async def tinfoil() -> int:
-        # Tinfoil direct (preliminary): its keyless list, then its router attested from Tinfoil's own bundle
+        # Tinfoil direct (preliminary): its keyless list, then its router attested from its own V3 document, checked here
         from .llm.tinfoil_direct import TinfoilState, listing_capabilities
         state = TinfoilState(cfg.provider_url(profile))
         caps = capabilities.from_listing(listing_capabilities(await state.listing.fetch()))

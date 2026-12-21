@@ -611,6 +611,40 @@ async def test_what_is_logged_is_tokens_and_cost_never_what_was_said(tmp_path):
     assert SAID not in path.read_text()
 
 
+async def test_a_sealed_requests_log_line_says_which_suite_it_was_sealed_with(tmp_path):
+    """Tinfoil's V3 attestation offers a post-quantum key, which the direct path seals to; NanoGPT's relay's is X25519
+    (Dec 2026). Each sealed request's line names the suite its client sealed it with (`last_sealing`), for Usage and
+    Running now; a client that names none (Chutes') is said as nothing, never as a guess."""
+    path = tmp_path / "requests.log"
+    for session, suite in (("s1", "x25519"), ("s2", "mlkem768-x25519"), ("s3", None)):
+        fake = FakePrivate()
+        if suite:
+            fake.last_sealing = suite
+        p, _ = make(fake=fake, log=UsageLog(path, session))
+        assert (await call(p, "POST", "/v1/messages", message("private/glm-5-3"))).status_code == 200
+    lines = read(path)
+    assert [r.get("sealing") for r in lines] == ["x25519", "mlkem768-x25519", None]
+    assert all(r["sealed"] is True for r in lines)
+
+
+def test_an_attestation_is_logged_with_its_suite_and_until_when_it_holds():
+    from dataclasses import replace
+
+    from daprivatecoder.llm.private_mode import Attestation
+    from daprivatecoder.proxy import attested_line
+    relay = Attestation(enclave="inference.tinfoil.sh", hardware="AMD SEV-SNP", measurement="launch ab",
+                        release_digest="d" * 64, release_tag="v0.0.193", latest_release="", latest_checked=True,
+                        hpke_key_sha256="e" * 64, verified_at=1_766_300_000)
+    line = attested_line(relay)
+    assert line["sealing"] == "x25519" and "expires_at" not in line and line["key_sha256"] == "e" * 64
+    assert line["summary"].endswith("(latest release), measured by AMD SEV-SNP; sealed with X25519 (not post-quantum)")
+    v3 = attested_line(replace(relay, service="tinfoil", sealing="mlkem768-x25519", expires_at="2026-12-26T20:19:30Z"))
+    assert v3["sealing"] == "mlkem768-x25519" and v3["expires_at"] == "2026-12-26T20:19:30Z"
+    assert v3["summary"] == ("inference.tinfoil.sh runs tinfoilsh/confidential-model-router v0.0.193, measured by AMD "
+                             "SEV-SNP: Tinfoil's V3 attestation, checked on this computer, holds until 2026-12-26 20:19 "
+                             "UTC; sealed with ML-KEM-768 with X25519 (post-quantum)")
+
+
 async def test_requests_that_arent_json_objects_are_refused():
     p, fake = make()
     assert (await call(p, "POST", "/v1/messages", raw=b"{not json")).status_code == 400

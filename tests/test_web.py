@@ -183,7 +183,7 @@ def test_a_private_session_offers_nanogpt_or_tinfoil_and_a_tee_one_nanogpt_or_ch
     code = script("PROVIDERS", "KINDS", "providersFor", "serviceOf", "SEALED_KINDS", "kindOn") + """
 const test = ([kind, service]) => [providersFor(kind), kindOn({ services: { [kind]: service } }, kind).chip[1]];"""
     assert run(code, [["private", "tinfoil"], ["tee", "chutes"], ["tee", ""], ["standard", "chutes"]]) == [
-        [["nanogpt", "tinfoil"], "end-to-end encrypted (Tinfoil)"],
+        [["nanogpt", "tinfoil"], "end-to-end encrypted (Tinfoil, post-quantum)"],
         [["nanogpt", "chutes"], "end-to-end encrypted (Chutes, partial)"],
         [["nanogpt", "chutes"], "TEE: not end-to-end encrypted"],
         [["nanogpt", "chutes", "openrouter", "anthropic", "custom", "custom-anthropic"], "not private"]]
@@ -191,6 +191,31 @@ const test = ([kind, service]) => [providersFor(kind), kindOn({ services: { [kin
     chutes, tinfoil = run(sent_chip(), cases)
     assert chutes[:2] == ["tee", "sealed (Chutes, partial)"] and "Partial privacy" in chutes[2]
     assert "aegis" in chutes[2] and tinfoil[:2] == ["private", "sealed (Tinfoil)"]
+
+
+def test_a_sealed_request_and_an_attestation_say_which_suite_they_seal_with():
+    """Tinfoil's V3 attestation offers a post-quantum key (ML-KEM-768 with X25519), which the direct path seals to;
+    NanoGPT's relay's is X25519 alone. Each sealed request's mark and Running now say which it went with, where its
+    log line says (proxy.sealing_of: one logged before Dec 2026 names none, and nothing is said), and the Enclave
+    checks' chips say which the key seals with (manager.last_attestation: X25519 for a line that names none)."""
+    code = script("POST_QUANTUM", "suiteWords") + "\nconst test = (it) => suiteWords(it);"
+    assert run(code, [{"sealing": "mlkem768-x25519"}, {"post_quantum": True}, {"sealing": "x25519"},
+                      {"post_quantum": False}, {}]) == ["post-quantum", "post-quantum"] + ["X25519 only"] * 3
+    chips = run(script("POST_QUANTUM", "suiteWords") + "\n" + sent_chip(), [
+        {"sent": "sealed", "service": "tinfoil", "sealing": "mlkem768-x25519"}, {"sent": "sealed", "sealing": "x25519"},
+        {"sent": "sealed"}, {"sent": "clear", "sealing": "x25519"}])
+    assert [c[1] for c in chips] == ["sealed · post-quantum (Tinfoil)", "sealed · X25519 only", "sealed", "clear"]
+    went = script("POST_QUANTUM", "suiteWords", "whereItWent") + "\nconst test = (last) => whereItWent(last);"
+    assert run(went, [{"sent": "sealed", "service": "tinfoil", "sealing": "mlkem768-x25519"},
+                      {"sent": "sealed", "sealing": "x25519"}, {"sent": "sealed"}]) == [
+        "end-to-end encrypted, straight to Tinfoil's verified router, post-quantum",
+        "end-to-end encrypted, to the verified enclave, X25519 only", "end-to-end encrypted, to the verified enclave"]
+    checked = script("tinfoilChecked") + "\nconst test = (ta) => tinfoilChecked(ta);"
+    said, older = run(checked, [{"t": "2026-12-21T22:01:02", "expires_at": "2026-12-26T20:19:30Z"},
+                                {"t": "2026-12-01T10:00:00"}])
+    assert said.startswith("Last checked 2026-12-21 22:01. It holds until 2026-12-26 20:19 UTC. ")
+    assert "Tinfoil's V3 attestation" in said and "checked on this computer" in said and "bundle" not in said
+    assert older.startswith("Last checked 2026-12-01 10:00. A session on Tinfoil")
 
 
 def test_setup_asks_for_its_providers_key_alone_and_says_web_search_needs_nanogpts():
