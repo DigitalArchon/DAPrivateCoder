@@ -2,5 +2,7 @@
 meson-python
 meson
 ninja
-setuptools>=77
+# 84.1.0 fixes a path escape through a wheel's namespace_packages.txt (GHSA-xmj3-9gf7-h52w, Dec 2026;
+# Windows only, floored all the same, as in the other DA apps)
+setuptools>=84.1.0
 packaging

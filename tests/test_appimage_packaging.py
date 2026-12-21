@@ -50,13 +50,37 @@ def test_both_locks_meet_every_floor_pyproject_sets():
     lock that follows it: nothing held them but the locks."""
     deps = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
     floors = [re.fullmatch(r"([A-Za-z0-9_.-]+)>=([0-9.]+)", d).groups() for d in deps if ">=" in d]
-    assert ("pyasn1", "0.6.5") in floors and ("dnspython", "2.9.0") in floors
+    assert ("pyasn1", "0.6.5") in floors and ("dnspython", "2.9.2") in floors
     assert ("cryptography", "50.0.2") in floors
     for pins in (lock_pins(), uv_pins()):
         for name, floor in floors:
             if _name(name) in pins:
                 assert _version(pins[_name(name)]) >= _version(floor), f"{name}=={pins[_name(name)]}"
     assert {"pyasn1", "dnspython", "cryptography"} <= lock_pins().keys()
+
+
+def _locked(name: str) -> dict[str, str]:
+    text = (PACKAGING / f"{name}.lock").read_text()
+    return {_name(n): v for n, v in re.findall(r"^([A-Za-z0-9_.-]+)==([^\s\\]+)", text, re.M)}
+
+
+def test_no_lock_has_a_version_the_dec_2026_advisories_name():
+    """dnspython's WKS parser (GHSA-vvf4-9x63-8xvv, fixed in 2.9.2), opentelemetry-api's traceparent
+    parsing (GHSA-mf5v-w3w3-f6cg, 1.45.2) and setuptools' wheel install (GHSA-xmj3-9gf7-h52w, 84.1.0):
+    each lock that has one has it at or past the fix, and the build tools' *.in files floor setuptools
+    so that a relock keeps it there."""
+    fixed = {"dnspython": "2.9.2", "opentelemetry-api": "1.45.2", "setuptools": "84.1.0"}
+    locks = {name: _locked(name) for name in ("requirements", "build-requirements", "sdists",
+                                               "lock-requirements", "test-requirements")}
+    locks["uv"] = uv_pins()
+    for lock, pins in locks.items():
+        for name, version in fixed.items():
+            if name in pins:
+                assert _version(pins[name]) >= _version(version), f"{lock}: {name}=={pins[name]}"
+    assert "dnspython" in locks["requirements"] and "dnspython" in locks["uv"]
+    assert "setuptools" in locks["build-requirements"] and "setuptools" in locks["lock-requirements"]
+    for name in ("build-requirements", "lock-requirements"):
+        assert re.search(r"^setuptools>=84\.1\.0$", (PACKAGING / f"{name}.in").read_text(), re.M), name
 
 
 # ---------------------------------------------------------------------- what the build downloads
