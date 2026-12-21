@@ -203,6 +203,18 @@ for script in "$W"/AppDir/usr/python/bin/*; do
     fi
 done
 "$PY" -m pip uninstall -q -y pip                  # nothing is installed at run time
+# No package that exists to send telemetry is shipped (no_telemetry.DENIED_DISTRIBUTIONS: the locks are held to
+# the same list by tests/test_no_telemetry.py), in the image's Python or Tinfoil's V3 verifier's folder: the build
+# stops, naming them. (DA Vibe Manager's build.sh, f2e9647.)
+"$PY" -I - "$W/src/src/daprivatecoder/no_telemetry.py" "$TINFOIL_V3" <<'PY'
+import importlib.metadata, importlib.util, sys
+spec = importlib.util.spec_from_file_location("no_telemetry", sys.argv[1])
+no_telemetry = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(no_telemetry)
+found = no_telemetry.denied(d.metadata["Name"] for d in importlib.metadata.distributions(path=[*sys.path, *sys.argv[2:]]))
+if found:
+    sys.exit("The AppImage would carry packages that send telemetry: " + ", ".join(found))
+PY
 # girepository-2.0 for hosts that don't have it (Debian/Ubuntu split it out of GLib); loaded only
 # when missing (app._bundled_girepository), so Fedora and Arch use their own
 install -D -m 644 "$(readlink -f /usr/lib/x86_64-linux-gnu/libgirepository-2.0.so.0)" \

@@ -40,6 +40,15 @@ def ended(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def users_environment_is_this_tests(monkeypatch):
+    """What the app opens for the user gets the environment as it was before the package sealed its own
+    (no_telemetry.user_environment, hostenv.user_env): in a test, the environment as the test sets it. A test of the
+    kept copy itself sets one of its own. (DA Vibe Manager's conftest, 841bdc0.)"""
+    from daprivatecoder import no_telemetry
+    monkeypatch.setattr(no_telemetry, "_BEFORE", None)
+
+
+@pytest.fixture(autouse=True)
 def no_secret_service(monkeypatch):
     """Never ask the desktop's own Secret Service whether it is locked (creds._state): xvfb hides windows only, the
     session bus is still the real one. A test asks a stand-in of its own."""

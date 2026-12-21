@@ -339,7 +339,8 @@ def managed_conflicts(env: dict[str, str], path: Path = MANAGED_SETTINGS) -> lis
 
 def child_env(base: dict[str, str], env: dict[str, str]) -> dict[str, str]:
     """Claude Code's whole environment: the caller's, without what would take it elsewhere or what the
-    AppImage set for itself, and ours."""
+    AppImage set for itself, and ours; and, a session being part of the app's work, as no_telemetry seals one
+    (no_telemetry.child_environment: no switch for telemetry, an OTEL_ one included, every off switch set)."""
     drop = set(NEUTRALISED) | set(APPIMAGE_VARS) | set((base.get(APPRUN_SET) or "").split())
     out = {k: v for k, v in base.items() if k not in drop and not k.startswith("DAPRIVATECODER_")}
     out.update(env)
@@ -347,7 +348,8 @@ def child_env(base: dict[str, str], env: dict[str, str]) -> dict[str, str]:
     for key in ("NO_PROXY", "no_proxy"):
         have = [h for h in (out.get(key) or "").split(",") if h.strip()]
         out[key] = ",".join(have + [h for h in ("127.0.0.1", "localhost") if h not in have])
-    return out
+    from . import no_telemetry
+    return no_telemetry.child_environment(out)
 
 
 # ---------------------------------------------------------------------- starting it
@@ -510,12 +512,17 @@ def start_proxy(profile: Profile, sock: socket.socket, token: str, config_path: 
     if began:
         command += ["--began-on", began]
     with open(errors, "ab") as log:
+        # the app's own work: the sealed environment (no_telemetry.child_environment), and the session's token
+        from . import no_telemetry
         return subprocess.Popen(command, pass_fds=(sock.fileno(),), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                start_new_session=True, env={**os.environ, "DAPRIVATECODER_TOKEN": token})
+                                start_new_session=True,
+                                env=no_telemetry.child_environment({**os.environ, "DAPRIVATECODER_TOKEN": token}))
 
 
 def usual_env(base: dict[str, str]) -> dict[str, str]:
-    """The environment for Claude Code as usual: the caller's, without what the AppImage set for itself."""
+    """The environment for Claude Code as usual: the caller's, without what the AppImage set for itself. `base` is the
+    user's own (no_telemetry.user_environment): this is the user's ordinary Claude Code, not a session of the app's,
+    so its own settings (an OTEL_ one for their own tools, its updates) stay theirs."""
     drop = set(APPIMAGE_VARS) | set((base.get(APPRUN_SET) or "").split())
     return {k: v for k, v in base.items() if k not in drop and not k.startswith("DAPRIVATECODER_")}
 
@@ -535,7 +542,8 @@ def run_for_folder(argv: list[str]):
     except folders.FoldersError as e:
         raise LaunchError(str(e)) from None
     if not profile_name:
-        os.execve(wrapped, [wrapped, *args], usual_env(dict(os.environ)))
+        from . import no_telemetry
+        os.execve(wrapped, [wrapped, *args], usual_env(no_telemetry.user_environment()))
     run(load(), profile_name, argv)
 
 

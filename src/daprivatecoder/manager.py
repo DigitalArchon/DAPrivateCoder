@@ -470,7 +470,8 @@ class Manager:
         self._choose(real, profile)
         self.set_editor(name, True)
         import subprocess
-        (popen or subprocess.Popen)([*command, folder], env=hostenv.host_env(), stdin=subprocess.DEVNULL,
+        # the user's editor, with the user's own environment (hostenv.user_env: not the app's sealed one)
+        (popen or subprocess.Popen)([*command, folder], env=hostenv.user_env(), stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self._remember(folder)
 
@@ -913,7 +914,9 @@ class Manager:
         command = commands.target_argv() + (["claude-private"] if profile == "private"
                                             else ["claude", "--profile", profile])
         try:
-            launch.open_in_terminal(folder, command, hostenv.host_env(), **({"popen": popen} if popen else {}))
+            # the user's terminal, with the user's own environment (hostenv.user_env); the claude-private it runs seals
+            # its own, and gives Claude Code the sealed one (launcher.child_env)
+            launch.open_in_terminal(folder, command, hostenv.user_env(), **({"popen": popen} if popen else {}))
         except launch.LaunchError as e:
             raise UserError(str(e)) from None
         self._remember(folder)

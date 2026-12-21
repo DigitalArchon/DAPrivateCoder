@@ -25,6 +25,7 @@ part; this says what each part does, and what it doesn't. To report a vulnerabil
 - [In your editor](#in-your-editor)
 - [Web searches and the pages Claude Code reads](#web-searches-and-the-pages-claude-code-reads)
 - [The window](#the-window)
+- [No telemetry](#no-telemetry)
 - [What is kept on this computer](#what-is-kept-on-this-computer)
 - [What the app can't protect you from](#what-the-app-cant-protect-you-from)
 - [Reporting a vulnerability](#reporting-a-vulnerability)
@@ -672,6 +673,38 @@ own, and one on a network share that hasn't answered in ten seconds is said to b
 that hasn't answered in two is taken as locked; each check in **Enclave checks** has a **Stop** and
 is given three and a half minutes; and **Quit** ends the app at once, whatever it is still waiting
 on, its sessions stopping at their next request, or where their reply is.
+
+## No telemetry
+
+DA Private Coder sends nothing about itself, how you use it, this computer or its errors anywhere you
+didn't ask it to: no tracing, metrics or log export (OpenTelemetry), no crash or error reports, no
+analytics or usage pings, no update checks of its own, and none of the headers with which software
+describes the computer and itself.
+
+- **Nothing can switch it on.** As it starts, before anything else, the app takes out of its
+  environment every variable that could turn telemetry on (`OTEL_*`, `SENTRY_*`, `DD_*`,
+  `NEW_RELIC_*`, `LOGFIRE_*`, `CLAUDE_CODE_ENABLE_TELEMETRY`, a `NODE_OPTIONS` that loads a tracer,
+  `SSLKEYLOGFILE`), and sets the off switches libraries and programs honour (`OTEL_SDK_DISABLED`,
+  `DO_NOT_TRACK`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`,
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and others). What it runs as part of its work, Claude
+  Code's sessions, their proxies, its helpers, gets that environment.
+- **It refuses to run with telemetry code loaded into it**: should something on this computer add
+  it to every Python program (a `sitecustomize`, a `.pth` file, `PYTHONPATH`), the app says so and
+  doesn't start. A distribution's crash reporter installed as Python's exception hook (Ubuntu's
+  apport, Fedora's ABRT) is taken off it.
+- **Nothing describes this computer on a request.** Every request it makes, to a provider, an
+  attestation service or a search, calls the app `DAPrivateCoder`, the same on every computer, and
+  carries none of the SDKs' `X-Stainless-*` headers (operating system, processor, Python and their
+  versions). A session's proxy passes on neither Claude Code's own `User-Agent` nor its retry count.
+- **Your own programs stay yours.** What the app only opens for you, your editor, your terminal,
+  your browser, and your ordinary Claude Code run as usual in a folder not chosen for DA Private
+  Coder, gets your environment as it was, your own settings (an `OTEL_*` one for your own tools
+  included) and their updates as you have them.
+- **Nothing of the kind ships.** No package that exists to send telemetry is in the AppImage or any
+  of its locks: its build stops if one would be.
+
+To check: `daprivatecoder check-telemetry` (or the AppImage with `check-telemetry`) says whether
+anything could send telemetry from it, and what.
 
 ## What is kept on this computer
 

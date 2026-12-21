@@ -227,6 +227,19 @@ def _editor(args) -> int:
 
 # ---------------------------------------------------------------------- looking
 
+def _check_telemetry(args) -> int:
+    """What, if anything, could send telemetry from DA Private Coder now (no_telemetry.problems): nothing, once the
+    package has sealed its environment, unless telemetry code got in before it (then it wouldn't have started)."""
+    from . import no_telemetry
+    found = no_telemetry.problems()
+    if found:
+        print("DA Private Coder could send telemetry:", *(f"  {p}" for p in found), sep="\n")
+        return 1
+    print("DA Private Coder sends no telemetry: no switch for it is set, every off switch is (for it and the programs "
+          "it runs), and no telemetry code is loaded.")
+    return 0
+
+
 def _status(args) -> int:
     from . import creds, editor, launcher, providers
     cfg = config.load()
@@ -577,6 +590,8 @@ def _parser() -> argparse.ArgumentParser:
                    "or usual: the default)")
     e.set_defaults(func=_editor)
     sub.add_parser("status", help="what is set up here").set_defaults(func=_status)
+    sub.add_parser("check-telemetry", help="whether anything here could send telemetry (it says what, if so)") \
+        .set_defaults(func=_check_telemetry)
     c = sub.add_parser("check", help="attest the profile's enclaves, and list its models and their prices")
     c.add_argument("--profile", default=PRIVATE)
     c.set_defaults(func=_check)
