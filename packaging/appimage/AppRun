@@ -24,5 +24,10 @@ if [ -n "${SSL_CERT_FILE:-}" ] && [ -z "${REQUESTS_CA_BUNDLE:-}" ]; then
     export REQUESTS_CA_BUNDLE="$SSL_CERT_FILE"
     set_here="$set_here REQUESTS_CA_BUNDLE"
 fi
+# Tinfoil's V3 verifier, tinfoil 0.16.1 alone in a folder of its own: always the AppImage's own
+# (llm/tinfoil_direct.py verifier_folder, llm/tinfoil_v3.py), and among what AppRun set, so that the
+# programs DA Private Coder starts (Claude Code, a terminal) don't get it; its own processes do
+export DAPRIVATECODER_TINFOIL_V3="$HERE/usr/lib/tinfoil-v3"
+set_here="$set_here DAPRIVATECODER_TINFOIL_V3"
 export DAPRIVATECODER_APPRUN_SET="$set_here"
 exec "$HERE/usr/python/bin/python3" -I -m daprivatecoder "$@"

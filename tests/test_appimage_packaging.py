@@ -282,7 +282,7 @@ def test_apprun_looks_for_the_hosts_ca_store_wherever_distributions_keep_it(tmp_
     here = tmp_path / "AppDir"
     (here / "usr/python/bin").mkdir(parents=True)
     python = here / "usr/python/bin/python3"
-    python.write_text('#!/bin/sh\necho "$SSL_CERT_FILE|$REQUESTS_CA_BUNDLE|$DAPRIVATECODER_APPRUN_SET"\n')
+    python.write_text('#!/bin/sh\necho "$SSL_CERT_FILE|$REQUESTS_CA_BUNDLE|$DAPRIVATECODER_APPRUN_SET|$DAPRIVATECODER_TINFOIL_V3"\n')
     python.chmod(0o755)
     apprun = here / "AppRun"
     apprun.write_text((PACKAGING / "AppRun").read_text().replace("/etc/", f"{tmp_path}/etc/"))
@@ -292,10 +292,48 @@ def test_apprun_looks_for_the_hosts_ca_store_wherever_distributions_keep_it(tmp_
     suse.parent.mkdir(parents=True)
     suse.write_text("certificates")
     said = subprocess.run([str(apprun)], env=env, capture_output=True, text=True, check=True).stdout.strip()
-    assert said == f"{suse}|{suse}|SSL_CERT_FILE REQUESTS_CA_BUNDLE"
-    chosen = subprocess.run([str(apprun)], env={**env, "SSL_CERT_FILE": "/my/bundle.pem"}, capture_output=True,
-                            text=True, check=True).stdout.strip()
-    assert chosen == "/my/bundle.pem|/my/bundle.pem| REQUESTS_CA_BUNDLE"     # the user's own is left alone
+    v3 = f"{here}/usr/lib/tinfoil-v3"
+    assert said == f"{suse}|{suse}|SSL_CERT_FILE REQUESTS_CA_BUNDLE DAPRIVATECODER_TINFOIL_V3|{v3}"
+    # the user's own bundle is left alone; Tinfoil's V3 verifier is always the AppImage's own, whatever is named
+    chosen = subprocess.run([str(apprun)], env={**env, "SSL_CERT_FILE": "/my/bundle.pem",
+                                                "DAPRIVATECODER_TINFOIL_V3": "/somewhere/else"},
+                            capture_output=True, text=True, check=True).stdout.strip()
+    assert chosen == f"/my/bundle.pem|/my/bundle.pem| REQUESTS_CA_BUNDLE DAPRIVATECODER_TINFOIL_V3|{v3}"
+
+
+def test_the_v3_verifier_ships_in_a_folder_of_its_own():
+    """tinfoil 0.16.1 alone, by hash, in usr/lib/tinfoil-v3 (it can't share a process with the relay's 0.15.0); its
+    requirements the app's own; checked in the build on the recorded document, by the AppImage's own Python as the
+    app runs it; compiled and its RECORD kept true with the rest; named by AppRun (above), which keeps it from the
+    programs DA Private Coder starts (hostenv, launcher), and given to test-locked.sh's run. (DA Toolkit's test,
+    ccf2f9a; SealedLore's 34e1e97.)"""
+    build = (PACKAGING / "build.sh").read_text()
+    locked = (ROOT / "packaging" / "test-locked.sh").read_text()
+    assert 'TINFOIL_V3="$W/AppDir/usr/lib/tinfoil-v3"' in build
+    assert ('"$PY" -m pip install -q --no-compile --no-deps --require-hashes --only-binary :all: --target '
+            '"$TINFOIL_V3" \\\n    -r "$P/tinfoil-v3.lock"') in build
+    alone = build[build.index("<<'TINFOIL_V3'\n"):build.index("\nTINFOIL_V3\n")]
+    assert '["tinfoil", "tinfoil-0.16.1.dist-info"]' in alone and "wanted.specifier.contains" in alone
+    check = build[build.index("<<'V3CHECK'\n"):build.index("\nV3CHECK\n")]
+    assert "tinfoil_v3.verify(" in check and "sealing_key(facts)" in check
+    assert 'md.version("tinfoil") != "0.15.0"' in check and '"$PY" -I -B - "$TINFOIL_V3"' in build
+    # checked before the bytecode is cleared away, and compiled and recorded with the rest after
+    assert build.index("<<'V3CHECK'") < build.index("-name __pycache__ -type d -prune -exec rm -rf")
+    assert '"$W/AppDir/usr/python/lib" "$TINFOIL_V3" >/dev/null' in build
+    assert 'site-packages "$TINFOIL_V3"\n' in build
+    assert 'export DAPRIVATECODER_TINFOIL_V3="$WORK/squashfs-root/usr/lib/tinfoil-v3"' in locked
+    from daprivatecoder import launcher
+    env = {"DAPRIVATECODER_APPRUN_SET": "SSL_CERT_FILE DAPRIVATECODER_TINFOIL_V3",
+           "DAPRIVATECODER_TINFOIL_V3": "/tmp/x/usr/lib/tinfoil-v3", "SSL_CERT_FILE": "/etc/ssl/a.pem", "HOME": "/h"}
+    assert "DAPRIVATECODER_TINFOIL_V3" not in launcher.child_env(env, {})
+    assert "DAPRIVATECODER_TINFOIL_V3" not in launcher.usual_env(env)
+
+
+def test_the_programs_the_app_starts_dont_get_the_v3_verifiers_folder(monkeypatch):
+    from daprivatecoder import hostenv
+    monkeypatch.setenv("DAPRIVATECODER_APPRUN_SET", "SSL_CERT_FILE DAPRIVATECODER_TINFOIL_V3")
+    monkeypatch.setenv("DAPRIVATECODER_TINFOIL_V3", "/tmp/x/usr/lib/tinfoil-v3")
+    assert "DAPRIVATECODER_TINFOIL_V3" not in hostenv.host_env()
 
 
 # ---------------------------------------------------------------------- what the build takes from this machine
