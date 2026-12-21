@@ -82,6 +82,22 @@ def test_every_download_is_https_only():
     assert "urllib.request.urlopen(" not in build
 
 
+def test_the_pinned_python_is_a_3_12_build_with_its_hash():
+    """python-build-standalone's CPython 3.12.16 (its release 20261215; 3.12.15 and 3.12.16 carry
+    the Oct 2026 fixes to tarfile's filters, ssl's eMudhra denylist, tempfile's cleanup and the
+    bundled libexpat), the stripped install-only build for x86-64. Still 3.12: smoke.py looks for
+    the image's packages in lib/python3.12, and a new minor line would be a decision of its own."""
+    pins = dict(re.findall(r'^(\w+)="([^"]*)"', (PACKAGING / "pins.sh").read_text(), re.M))
+    found = re.fullmatch(r"https://github\.com/astral-sh/python-build-standalone/releases/download/(\d{8})/"
+                         r"cpython-(3\.12\.\d+)%2B(\d{8})-x86_64-unknown-linux-gnu-install_only_stripped\.tar\.gz",
+                         pins["PBS_URL"])
+    assert found, pins["PBS_URL"]
+    release, python, named = found.groups()
+    assert release == named and (python, release) == ("3.12.16", "20261215")
+    assert pins["PBS_SHA256"] == "482ab7e324d42b0701f9ae88a8a86e9591b84a9a89d69e91d760796474609aad"
+    assert "/usr/python/lib/python3.12/site-packages" in (PACKAGING / "smoke.py").read_text()
+
+
 def test_the_source_archives_fetch_refuses_plain_http_and_a_redirect_to_it():
     build = (PACKAGING / "build.sh").read_text()
     code = build[build.index("class HttpsOnly"):build.index("dest, lockfile, names")]
