@@ -17,9 +17,9 @@ quit it, nothing more is sent. Closing its window keeps it open in the tray (see
 [While it's open](#while-its-open)).
 
 A private session can also run on **Tinfoil** directly, with your Tinfoil key: the same kind of
-attested router, every request sealed on your computer and sent straight to Tinfoil over a
-connection pinned to the enclave's attested key (preliminary; see
-[Tinfoil and Chutes](#tinfoil-and-chutes-preliminary)).
+attested router, checked with Tinfoil's V3 attestation on your computer, every request sealed
+post-quantum on your computer and sent straight to Tinfoil over a connection pinned to the
+enclave's attested key (preliminary; see [Tinfoil and Chutes](#tinfoil-and-chutes-preliminary)).
 
 For convenience it also runs Claude Code on models with less privacy, and says so wherever you
 choose them: NanoGPT's TEE models, each enclave attested before anything is sent to it; Chutes'
@@ -34,7 +34,8 @@ OpenAI-compatible provider, in the clear (see [TEE and standard sessions](#tee-a
   output it reads, and images (for a model that can't see, a private model describes them).
 - **Checked before anything is sent:** the enclave's hardware report (AMD SEV-SNP or Intel TDX),
   checked against Sigstore's record of Tinfoil's router release, again every five minutes (the time
-  the computer slept included), every fetch of it over https only, redirects included. A reply
+  the computer slept included), every fetch of it over https only, redirects included. Sealed with
+  X25519 (not post-quantum) until NanoGPT's relay offers Tinfoil's newer attestation. A reply
   must come back sealed by the enclave and marked as Private Mode, or it is refused. A private model
   NanoGPT has retired is refused before anything is sent.
 - **NanoGPT sees:** your account, which model, when, how much, and how many tokens.
@@ -209,10 +210,13 @@ doesn't (GLM-5.3) has them described, by the **Images** model, also a private on
 Both are built after SealedLore's, and labelled preliminary.
 
 - **Tinfoil** (Settings → Private → Provider: Tinfoil, and your Tinfoil key): every model on Tinfoil
-  is end-to-end encrypted, with the highest privacy. Its router is attested from Tinfoil's own
-  attestation service against Sigstore's record before anything is sent, the connection is pinned
-  to the TLS key it proves, and each request is sealed (EHBP) to the router's attested key. Its
-  list of models and its attestation need no key; **Enclave checks** can check it now.
+  is end-to-end encrypted, with the highest privacy. Before anything is sent, its router is checked
+  with Tinfoil's V3 attestation: a document `inference.tinfoil.sh` serves for a fresh number of the
+  app's, verified on your computer by Tinfoil's own verifier (in the AppImage; from source, see
+  [Running from source](#running-from-source)), with nothing fetched from anywhere else. The
+  connection is pinned to the TLS key it proves, and each request is sealed (EHBP) post-quantum, to
+  the router's attested ML-KEM-768 with X25519 key. Its list of models and its attestation need no
+  key; **Enclave checks** can check it now, and say which key each request is sealed with.
 - **Chutes** (Settings → TEE → Provider: Chutes, and your Chutes key): its `-TEE` models are
   end-to-end encrypted to one Chutes instance, with **partial privacy**: each instance's Intel TDX
   quote, for a number of ours, must bind the key the request is sealed to (ML-KEM-768), NVIDIA must
@@ -445,9 +449,15 @@ file dropped on the window doesn't load in its place.
 ```sh
 uv venv --system-site-packages     # the window uses the system's PyGObject (python3-gi)
 uv sync
+uv run python tools/install_tinfoil_v3.py   # Tinfoil's V3 verifier, for Tinfoil directly (uses pip)
 uv run daprivatecoder              # the window
 uv run pytest
 ```
+
+Tinfoil's V3 verifier (tinfoil 0.16.1) can't share a process with the tinfoil 0.15.0 that NanoGPT's
+relay still needs, so the tool installs it, checked by its hash, in a folder of its own
+(`~/.local/share/daprivatecoder/tinfoil-v3`), and checks it on a recorded document before putting
+it in place. Without it, a session on Tinfoil sends nothing and says so.
 
 ## Building the AppImage
 

@@ -10,6 +10,7 @@ what only Vibe Manager carries (tor, the Claude Code CLI): Claude Code here is t
 |---|---|
 | Python 3.12 ([python-build-standalone](https://github.com/astral-sh/python-build-standalone)) | GTK 3 and **WebKitGTK 4.1** (the window) |
 | Every Python dependency, pinned with hashes, Tinfoil's SDK among them | **Claude Code**: the CLI, or the one in the VSCodium or VS Code extension |
+| Tinfoil's V3 verifier (tinfoil 0.16.1, alone in `usr/lib/tinfoil-v3`: it can't share a process with the relay's 0.15.0) | |
 | PyGObject and pycairo, built from pinned sources | The Secret Service keyring (GNOME Keyring, KWallet) |
 | A fallback `libgirepository-2.0` for hosts that lack it | A terminal, and the CA store (`/etc/ssl`), used before the bundled certifi |
 | | The tray, if there is one: XApp (Mint), Ayatana or AppIndicator (KDE, CachyOS, GNOME's extension) |
@@ -72,6 +73,9 @@ never plain http, not even through a redirect; downloads are cached in
 
 The smoke test attests the real enclave over the network from each distribution (free: NanoGPT's
 relay and Tinfoil's public records), with the bundled Tinfoil SDK and that distribution's CA store.
+The build itself checks the bundled V3 verifier: the folder holds tinfoil 0.16.1 alone, the app's
+packages meet what it asks for, and the AppImage's own Python verifies the recorded V3 document
+(`tests/data/tinfoil/`) with it, its key loading post-quantum, or nothing is built.
 
 ## What is pinned, and where
 
@@ -79,6 +83,7 @@ relay and Tinfoil's public records), with the bundled Tinfoil SDK and that distr
 |---|---|
 | Base image (digest), apt snapshot, Python build, AppImage runtime | `appimage/pins.sh` |
 | Runtime Python packages (wheels, with hashes) | `appimage/requirements.lock` |
+| Tinfoil's V3 verifier, tinfoil 0.16.1 alone (its wheel's and sdist's hashes; written by hand, since its requirements are the app's own) | `appimage/tinfoil-v3.lock`, from `tinfoil-v3.in` |
 | PyGObject, pycairo (source archives, with hashes) | `appimage/sdists.lock` |
 | meson, meson-python, ninja, setuptools (with hashes) | `appimage/build-requirements.lock` |
 | pip and pip-tools, which write the locks above, and what they run on (with hashes) | `appimage/lock-requirements.lock`, from `lock-requirements.in` |

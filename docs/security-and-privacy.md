@@ -2,7 +2,7 @@
 
 How DA Private Coder handles your security and privacy: what leaves your computer and who gets it,
 what is checked and how, what is kept on your computer, and what the app can't protect you from.
-It describes the app as it is now (November 2026). The [README](../README.md) says how to use each
+It describes the app as it is now (December 2026). The [README](../README.md) says how to use each
 part; this says what each part does, and what it doesn't. To report a vulnerability, see
 [SECURITY.md](../SECURITY.md).
 
@@ -42,7 +42,8 @@ part; this says what each part does, and what it doesn't. To report a vulnerabil
   is sealed all the same).
 - **Web searches**, through NanoGPT to a search provider, in the clear, whatever the session.
 - **The app's checks of an enclave**, before anything is sent to it: to NanoGPT, Intel, NVIDIA,
-  Tinfoil and Sigstore, and to RedPill only if you turn that on.
+  Tinfoil and Sigstore, and to RedPill only if you turn that on. On Tinfoil directly, only to
+  Tinfoil's own address: its attestation document carries what checking it needs.
 - **What Claude Code does itself**: the pages WebFetch reads, what Bash runs, and the MCP servers
   you added. The app checks WebFetch's addresses; the rest is Claude Code's, as usual.
 
@@ -121,11 +122,12 @@ Only for a private profile set to Tinfoil, or a provider of your own whose addre
 whatever the provider is called). Every request is sealed on this computer to Tinfoil's attested
 router and sent to `https://inference.tinfoil.sh/v1/chat/completions` with your Tinfoil key, over a
 connection pinned to the TLS key the attestation proved ([below](#on-tinfoil-directly-preliminary)).
-Without a key: its list of models (`/v1/models`: prices, context windows, reasoning efforts), and
-the router's attestation, from Tinfoil's own attestation service (`https://atc.tinfoil.sh`), checked
-against Sigstore's record as for NanoGPT's private models
-([Tinfoil, Sigstore and GitHub](#tinfoil-sigstore-and-github-private-models)). Tinfoil sees your
-account, the model, when, how much and what it costs, never what was said.
+Without a key, and to the same host alone: its list of models (`/v1/models`: prices, context
+windows, reasoning efforts), and the router's attestation, Tinfoil's V3 document for a fresh random
+number of the app's (`/.well-known/tinfoil-attestation`), which carries its own collateral and is
+checked on this computer. Nothing else is asked for on this path: not Tinfoil's attestation service
+(atc.tinfoil.sh), GitHub, AMD, Intel or Sigstore's trust root, and no "latest release" is looked up.
+Tinfoil sees your account, the model, when, how much and what it costs, never what was said.
 
 ### Chutes (llm.chutes.ai, api.chutes.ai, claude.chutes.ai): sessions on Chutes (preliminary)
 
@@ -157,14 +159,17 @@ enclave can open.
 
 ### Tinfoil, Sigstore and GitHub (private models)
 
-When a private model's enclave is attested (before a session's first private request, and again
-once that attestation is five minutes old), Tinfoil's own software, pinned to an exact version,
-checks the attestation that comes through NanoGPT's relay: against AMD's or Intel's roots for its
+When a NanoGPT `private/` model's enclave is attested (before a session's first private request,
+and again once that attestation is five minutes old), Tinfoil's own software, pinned to an exact
+version (tinfoil 0.15.0), checks the attestation that comes through NanoGPT's relay, in Tinfoil's
+older format, the only one the relay serves until NanoGPT moves it to the newer one: against AMD's or Intel's roots for its
 hardware, and against Sigstore's public record of the release of Tinfoil's router it runs. For
 that it fetches Sigstore's trust root (tuf-repo-cdn.sigstore.dev), the router's latest release and
 its record through Tinfoil's proxy of GitHub (github-proxy.tinfoil.sh), and for AMD hardware the
 processor's certificate through Tinfoil's proxy (kds-proxy.tinfoil.sh) or, for Intel, Intel's
 records ([below](#intel-tee-models)). These are public records: nothing of yours goes, and no key.
+Tinfoil reached directly is checked without any of these
+([On Tinfoil, directly](#on-tinfoil-directly-preliminary)).
 
 ### Intel (TEE models, and Chutes' instances)
 
@@ -222,8 +227,8 @@ as usual (plain `claude`, or a folder not chosen for DA Private Coder) is Anthro
   service as another.
 - **Redirects.** A provider's redirect is never followed, since the request, your words in it and
   the key would go wherever it points: the request fails, and Claude Code is told so. Nor is a
-  redirect followed in a TEE model's checks, or for RedPill's record. Tinfoil's checks of a private
-  model follow one only to HTTPS, never from a server on the internet into this computer or your
+  redirect followed in a TEE model's checks, for RedPill's record, or for Tinfoil's V3 document.
+  Tinfoil's checks of a NanoGPT private model follow one only to HTTPS, never from a server on the internet into this computer or your
   network, and never to an address the app wouldn't use itself, Sigstore's trust root included,
   which Sigstore's own library fetches for them: a redirect it may not follow fails the check,
   saying where it pointed, and nothing is sent. What they fetch is asked for as gzip or deflate
@@ -276,7 +281,7 @@ as usual (plain `claude`, or a folder not chosen for DA Private Coder) is Anthro
   over https: the one exception to a key going only to the address it was stored for, since
   Chutes' end-to-end encryption is api.chutes.ai's. A Chutes key stored for a provider of your own
   goes there only if it was stored for one of those three. The checks of an attestation (Tinfoil's
-  bundle, Sigstore, Intel, NVIDIA, Chutes' chute-wide evidence) carry no key. No key is deleted for
+  bundle and V3 document, Sigstore, Intel, NVIDIA, Chutes' chute-wide evidence) carry no key. No key is deleted for
   it. It isn't in any log,
   message or error. A key with a space, a line break or a character no key has in it is refused
   when it is stored and whenever it is read, without being repeated back.
@@ -374,7 +379,9 @@ enclaves, and are end-to-end encrypted:
   latest (it is still verified).
 - **Sealed on this computer.** Each request is sealed (EHBP: HPKE X25519 and AES-GCM) to the key the
   attestation proved only the enclave holds, and the reply comes back sealed the same way. NanoGPT
-  relays what it can't read: your account, the model, when, how much and what it costs.
+  relays what it can't read: your account, the model, when, how much and what it costs. The key is
+  X25519 alone, not post-quantum: the older attestation the relay serves offers no other. The window
+  says so (**Enclave checks**, each sealed request's mark in **Usage**), and so does the request log.
 - **Sealed, or not at all.** A private model is never sent anything any other way: a reply that
   isn't sealed, isn't marked as Private Mode, or ends before its last part is refused, and nothing
   falls back to a plain request. A model NanoGPT no longer offers is refused before anything is
@@ -389,16 +396,32 @@ enclaves, and are end-to-end encrypted:
 A private profile can be set to **Tinfoil** instead: the same router NanoGPT's `private/` models
 go through, reached directly, with your Tinfoil key. Built after SealedLore's, and preliminary.
 
-- **Attested before anything is sent**, from Tinfoil's own attestation service, asked for this
-  host's own bundle, which must name it; checked against Sigstore's record of the router's release
-  as for NanoGPT's private models, and made again when it is old. Nothing of the SDK's own router
-  lookup is used.
-- **The connection is pinned** to the TLS key the attestation binds: as the handshake completes,
-  before a byte of the request leaves, the certificate's key must be the attested one, behind a
-  proxy too, or nothing is sent and the router is attested again.
-- **Sealed on this computer** (EHBP, as for NanoGPT's private models); a reply counts only sealed
-  and complete. The listing is the one request to Tinfoil's host that isn't sealed, and it goes
-  without the key. A reasoning effort is sent only as one the model lists.
+- **Attested before anything is sent, with Tinfoil's V3 attestation.** The app asks
+  `inference.tinfoil.sh` itself, without the key, for its attestation document, bound to a fresh
+  random number of the app's (32 bytes, new each time): https only, no redirect followed, gzip or
+  deflate at most, 4 MB and a minute at most. Tinfoil's own verifier (tinfoil 0.16.1, pinned by
+  hash) checks it on this computer, in a short-lived process of its own that opens no connection,
+  is given 30 seconds and is then ended: the document's signatures and the hardware's report (AMD's
+  or Intel's certificates, which the document carries), the router's build against its release's
+  Sigstore record (which it carries too), pinned to the router's repository
+  (`tinfoilsh/confidential-model-router`), and that it answers the app's number. What it says is
+  checked again before it is used. Nothing else is fetched: not Tinfoil's attestation service,
+  GitHub, AMD or Intel, and no "latest release" is looked up. It is made again once it is five
+  minutes old, or sooner once the time the document says it holds until has passed.
+- **The verifier, or nothing.** The AppImage carries the verifier; from source it is installed
+  with `tools/install_tinfoil_v3.py` ([README](../README.md#running-from-source)). Without it nothing
+  is sent to Tinfoil, and nothing falls back to the older attestation.
+- **The key goes to the host whose document was checked.** The document comes from the host the key
+  and the requests go to, and binds that host's TLS key. The connection is pinned to it: as the
+  handshake completes, before a byte of the request leaves, the certificate's key must be the
+  attested one, behind a proxy too, or nothing is sent and the router is attested again.
+- **Sealed on this computer, post-quantum** (EHBP): to the document's ML-KEM-768 with X25519 key,
+  which it offers, else to its X25519 key only where this computer's cryptography has no ML-KEM (the
+  AppImage's has); a post-quantum key that fails its check refuses the request rather than being
+  passed over. A reply counts only sealed and complete. The window says which (**Enclave checks**,
+  each sealed request's mark in **Usage**), and so does the request log. The listing is the one
+  request to Tinfoil's host besides the document that isn't sealed, and it goes without the key. A
+  reasoning effort is sent only as one the model lists.
 - **The prompt cache's secret** is the session's own, kept in memory only.
 
 What isn't proved here: that the router hands a request only to attested model enclaves (that is
@@ -661,9 +684,9 @@ on, its sessions stopping at their next request, or where their reply is.
   disk), so a crash or a full disk never leaves half of one.
 - **The request log**: `~/.local/state/daprivatecoder/requests.log` (and one older file once it
   passes 5 MB), readable only by you, in a folder only you can open: each session's start (its profile, models, provider address
-  without a password, folder and editor), each request (model, how it was sent, status, tokens,
-  cost, seconds, and errors without an address's password), each enclave's attestation and what was
-  attested, each TEE reply's check (and with the setting on, who ran its model, as RedPill's record
+  without a password, folder and editor), each request (model, how it was sent and, sealed, with
+  which suite, status, tokens, cost, seconds, and errors without an address's password), each
+  enclave's attestation and what was attested (with the suite its key seals with), each TEE reply's check (and with the setting on, who ran its model, as RedPill's record
   said), each image described and each search. Never what was said.
 - **Running sessions**: `~/.local/state/daprivatecoder/sessions/`, each session's settings file with
   its token, and what it runs where, readable only by you and gone with the session;
@@ -673,7 +696,8 @@ on, its sessions stopping at their next request, or where their reply is.
   (set so as the window starts, where an earlier version left it open to your group or to everyone),
   and, if you installed them, `claude-private` and `daprivatecoder` in `~/.local/bin`. With the editor's switch on, its user
   settings name the script, and a copy of them from before is kept beside them
-  (`*.daprivatecoder-backup`).
+  (`*.daprivatecoder-backup`). From source, Tinfoil's V3 verifier in
+  `~/.local/share/daprivatecoder/tinfoil-v3/`, where `tools/install_tinfoil_v3.py` puts it.
 - **Your keyring**: your API keys, and an address typed with a password.
 - **Public records the private models' checks fetched**: Sigstore's library keeps its public trust
   root in its own folders (`~/.local/share/sigstore-python` and `~/.cache/sigstore-python`).
