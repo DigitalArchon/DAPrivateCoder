@@ -86,6 +86,11 @@ CAPS_SECONDS = 20
 CAPS_RETRY_SECONDS = 30
 # the proxy's server is given this long to start
 START_SECONDS = 30
+# a request still under way as the proxy stops (its Claude Code gone, a signal) is answered there and then
+# (answered_as_it_stops), and its own end (the request's line in the log, the provider's connection closed) awaited
+# this long: well within the 3 s uvicorn gives such a request before it cancels it, with a traceback
+CLOSING_SECONDS = 1.0
+STOPPING = "The reply was stopped there: this session's proxy is stopping (its Claude Code has gone, or was ended)."
 # a reply on its way to Claude Code: whether it may go on (DA Private Coder still open, the editor's switch still this
 # session's) is asked this often as it passes, and it is given this long in all (the provider's timeouts are each
 # read's, which a stream's keep-alives start again: ReplyWatch)
@@ -1600,6 +1605,59 @@ class Proxy:
 
 # ---------------------------------------------------------------------- running it
 
+def _seen(task: asyncio.Task) -> None:
+    """A task let go of: whatever it ends with is read, never "exception was never retrieved"."""
+    if not task.cancelled():
+        task.exception()
+
+
+def answered_as_it_stops(app, closing: asyncio.Event):
+    """The proxy's ASGI `app`, with each request still under way once its server begins to stop (`closing`, set by
+    serve's Server as its shutdown starts) ended there: its work cancelled (a reply stopped ends its request to the
+    model) and given CLOSING_SECONDS to end; one not yet answered is answered 503 (STOPPING), a reply on its way to
+    Claude Code ends with STOPPING as an error event, and nothing is left for uvicorn to cancel after its graceful 3 s,
+    with the CancelledError's traceback in the session's error output (as the window's server did, until Dec 2026).
+    A request that ends by itself ends as it would without this."""
+    async def asgi(scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await app(scope, receive, send)
+            return
+        sent = {"started": False, "ended": False, "stream": False}
+
+        async def passing(message) -> None:
+            if message["type"] == "http.response.start":
+                sent["started"] = True
+                sent["stream"] = any(name.lower() == b"content-type" and b"event-stream" in value.lower()
+                                     for name, value in message.get("headers") or [])
+            elif message["type"] == "http.response.body" and not message.get("more_body", False):
+                sent["ended"] = True
+            await send(message)
+
+        work = asyncio.ensure_future(app(scope, receive, passing))
+        stopping = asyncio.ensure_future(closing.wait())
+        cut = False
+        try:
+            await asyncio.wait({work, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stopping.cancel()
+            if not work.done():
+                cut = True
+                work.cancel()
+                await asyncio.wait({work}, timeout=CLOSING_SECONDS)
+                work.add_done_callback(_seen)
+        if not cut:
+            work.result()
+            return
+        try:
+            if not sent["started"]:
+                await Proxy._error(Refused(503, STOPPING, "api_error"))(scope, receive, send)
+            elif not sent["ended"]:
+                await send({"type": "http.response.body", "more_body": False,
+                            "body": stream_stopped(STOPPING, False) if sent["stream"] else b""})
+        except Exception:  # noqa: BLE001 - Claude Code gone already: there is no one to tell
+            pass
+    return asgi
+
 def listen(port: int = 0) -> socket.socket:
     """A listening socket on 127.0.0.1 (port 0: any free one)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1618,11 +1676,21 @@ async def serve(proxy: Proxy, sock: socket.socket, ready: Callable[[int], None] 
     """Serve until stopped (SIGTERM, SIGINT) or, given `parent`, until that process is gone."""
     import uvicorn
 
+    closing = asyncio.Event()
+
+    class Server(uvicorn.Server):
+        """uvicorn's, which says it is stopping (`closing`) before it waits for the requests still under way: each is
+        ended then (answered_as_it_stops), and none is left for it to cancel."""
+
+        async def shutdown(self, sockets=None) -> None:
+            closing.set()
+            await super().shutdown(sockets)
+
     # its parts named, not whatever happens to import (a system's older websockets broke "auto")
-    config = uvicorn.Config(proxy.app(), log_level="warning", lifespan="off", access_log=False,
-                            timeout_keep_alive=75, timeout_graceful_shutdown=3, http="h11", ws="none",
+    config = uvicorn.Config(answered_as_it_stops(proxy.app(), closing), log_level="warning", lifespan="off",
+                            access_log=False, timeout_keep_alive=75, timeout_graceful_shutdown=3, http="h11", ws="none",
                             loop="asyncio")
-    server = uvicorn.Server(config)
+    server = Server(config)
     task = asyncio.create_task(server.serve(sockets=[sock]))
     began = time.monotonic()
     while not server.started:

@@ -639,6 +639,94 @@ def test_a_request_still_under_way_as_the_app_stops_is_answered_and_nothing_is_s
     assert answer[0].status_code == 503 and "closing" in answer[0].json()["error"]
 
 
+PROXY_SCRIPT = """\
+import asyncio, pathlib, sys
+sys.path[:0] = [{src!r}]
+from starlette.responses import StreamingResponse
+from daprivatecoder import config, leaving, proxy
+marks = pathlib.Path({marks!r})
+
+async def listing(self):                          # NanoGPT's list, still coming
+    (marks / "listing").touch()
+    await asyncio.sleep(600)
+
+async def replying(self, path, data, model, asked, size, tier):
+    async def body():                             # a reply on its way, the model still writing
+        yield b"event: message_start\\ndata: {{}}\\n\\n"
+        (marks / "replying").touch()
+        await asyncio.sleep(600)
+    return StreamingResponse(body(), media_type="text/event-stream")
+
+async def quiet(self):
+    pass
+proxy.Proxy.model_list, proxy.Proxy._translated, proxy.Proxy.warm_up = listing, replying, quiet
+p = proxy.Proxy(config.DEFAULTS.profile("private"), "https://nano-gpt.com/api/v1", "t" * 40, key=lambda: "k")
+leaving.run(proxy.serve(p, proxy.listen(), ready=lambda port: print(port, flush=True)))
+"""
+
+
+def test_a_sessions_proxy_stopping_with_requests_under_way_answers_them_and_says_nothing_of_it(tmp_path):
+    """The window's server's fault, in the session's proxy too: stopped (its Claude Code gone, a signal) with a request
+    under way, uvicorn waited 3 s, cancelled it and printed the CancelledError's traceback (until Dec 2026). A request
+    not yet answered is answered 503, a reply on its way ends with an error event saying why, and nothing is printed."""
+    import json
+    import os
+    import signal
+    import subprocess
+    import sys
+
+    import httpx
+    env = {k: v for k, v in os.environ.items() if not k.startswith("XDG_")}
+    for name, sub in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"),
+                      ("XDG_DATA_HOME", "data")):
+        env[name] = str(tmp_path / sub)
+        os.makedirs(env[name], exist_ok=True)
+    env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"
+    proc = subprocess.Popen([sys.executable, "-c", PROXY_SCRIPT.format(src=SRC, marks=str(tmp_path))], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    answers: dict = {}
+    try:
+        port = proc.stdout.readline().strip()
+        assert port.isdigit(), proc.stderr.read() if proc.poll() is not None else port
+        base, auth = f"http://127.0.0.1:{port}", {"Authorization": "Bearer " + "t" * 40}
+
+        def models():
+            answers["models"] = httpx.get(f"{base}/v1/models", headers=auth, timeout=30)
+
+        def messages():
+            body = {"model": "private/glm-5-3", "max_tokens": 10, "stream": True,
+                    "messages": [{"role": "user", "content": "hi"}]}
+            with httpx.stream("POST", f"{base}/v1/messages", headers=auth, json=body, timeout=30) as r:
+                answers["messages"] = (r.status_code, r.read())
+        askers = [threading.Thread(target=f, daemon=True) for f in (models, messages)]
+        for asker in askers:
+            asker.start()
+        deadline = time.monotonic() + 10
+        while not all((tmp_path / m).exists() for m in ("listing", "replying")) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert (tmp_path / "listing").exists() and (tmp_path / "replying").exists()
+        stopped_at = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        _, err = proc.communicate(timeout=20)
+        took = time.monotonic() - stopped_at
+        for asker in askers:
+            asker.join(10)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+    # uvicorn hands the SIGTERM back once it has stopped (cli._serve's handler takes the session's files with it)
+    assert proc.returncode == -signal.SIGTERM
+    assert "Traceback" not in err and "CancelledError" not in err and "Cancel " not in err and "ASGI" not in err, err
+    assert took < 2.5, took                               # not uvicorn's 3 s of waiting for them
+    listed = answers["models"]
+    assert listed.status_code == 503 and "proxy is stopping" in listed.json()["error"]["message"]
+    status, streamed = answers["messages"]
+    assert status == 200 and streamed.startswith(b"event: message_start")
+    said = json.loads(streamed.split(b"event: error\ndata: ", 1)[1].split(b"\n\n", 1)[0])
+    assert said["error"]["type"] == "permission_error" and "proxy is stopping" in said["error"]["message"]
+
+
 def test_the_windows_server_that_doesnt_start_is_said_so_in_time(tmp_path):
     more = ("app.SERVER_START_SECONDS = 0.5\nimport uvicorn, asyncio\n"
             "async def never(self, sockets=None): await asyncio.sleep(600)\nuvicorn.Server.serve = never")
