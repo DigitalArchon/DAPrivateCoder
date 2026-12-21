@@ -21,8 +21,8 @@ import httpx
 
 from .. import netpolicy as netguard
 from ..netpolicy import check_key, check_url, shown
-from .secure_http import (ACCEPT_ENCODING, MAX_BODY_BYTES, MAX_ERROR_BYTES, ProviderError, encoded, loads,
-                          local_http_options, too_much)
+from .secure_http import (ACCEPT_ENCODING, MAX_BODY_BYTES, MAX_ERROR_BYTES, USER_AGENT, ProviderError, encoded,
+                          loads, local_http_options, too_much, without_fingerprints)
 
 # private: sealed on this computer to an attested enclave (NanoGPT Private Mode). tee: runs in an
 # enclave this app attests first, but the prompt passes NanoGPT's gateway in the clear (NanoGPT's
@@ -139,8 +139,8 @@ def reading_options(base_url: str) -> dict:
     an SDK's, which is httpx2's): only gzip and deflate asked for (secure_http.ACCEPT_ENCODING; httpx
     asks for br too whenever brotli is installed, whose output per piece has no bound), and its
     bodies read only so far (`capped_lines`). (DA Toolkit's llm/client.py.)"""
-    return {"headers": {"Accept-Encoding": ACCEPT_ENCODING}, "event_hooks": {"response": [capped_lines]},
-            **local_http_options(base_url)}
+    return {"headers": {"Accept-Encoding": ACCEPT_ENCODING, "User-Agent": USER_AGENT},
+            "event_hooks": {"response": [capped_lines]}, **local_http_options(base_url)}
 
 
 def only_what_it_was_given(sdk_client) -> None:
@@ -184,10 +184,13 @@ def _sdk_client_class():
 
 def sdk_http_client(base_url: str, **options):
     """The SDK's HTTP client for `base_url`: no redirect followed, a local server reached directly whatever proxy the
-    environment names, only gzip and deflate asked for, and its answers read only so far (`reading_options`:
-    `capped_lines`). `options` go to it as they are (a transport, in tests)."""
+    environment names, only gzip and deflate asked for, its answers read only so far (`reading_options`:
+    `capped_lines`), and nothing on the wire that describes this computer or the software: the app's fixed
+    User-Agent, no X-Stainless-* header (secure_http.without_fingerprints, on every transport it sends through,
+    its proxies' included). `options` go to it as they are (a transport, in tests)."""
     from openai import DefaultAsyncHttpxClient
-    return DefaultAsyncHttpxClient(follow_redirects=False, **{**reading_options(base_url), **options})
+    return without_fingerprints(DefaultAsyncHttpxClient(follow_redirects=False, **{**reading_options(base_url),
+                                                                                  **options}))
 
 
 class LLMClient:
@@ -206,7 +209,7 @@ class LLMClient:
         self._client = _sdk_client_class()(
             base_url=base_url, api_key=api_key or "not-needed", max_retries=1,
             timeout=Timeout(600, connect=CONNECT_TIMEOUT),
-            http_client=http_client or sdk_http_client(base_url))
+            http_client=without_fingerprints(http_client) if http_client is not None else sdk_http_client(base_url))
         self.last_usage: dict | None = None
 
     async def stream(self, model: str, messages: list[dict], tools: list[dict] | None = None,

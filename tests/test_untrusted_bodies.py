@@ -133,7 +133,8 @@ async def test_the_sdks_client_asks_for_gzip_and_deflate_alone():
     client = LLMClient(BASE, "k", sdk_http_client(BASE, transport=httpx2.MockTransport(answer)))
     assert await client.complete("z-ai/glm-5.3", USER) == "ok"
     assert seen == ["gzip, deflate"]
-    assert reading_options(BASE)["headers"] == {"Accept-Encoding": "gzip, deflate"}
+    # and the app's fixed User-Agent, nothing that describes the software (tests/test_no_fingerprints.py)
+    assert reading_options(BASE)["headers"] == {"Accept-Encoding": "gzip, deflate", "User-Agent": "DAPrivateCoder"}
 
 
 @pytest.mark.parametrize("answer, said", [

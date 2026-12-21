@@ -52,7 +52,7 @@ from .llm.anthropic_bridge import (VISION_PROMPT, ImageDescriber, estimate_token
                                    not_messages, sse, to_openai)
 from .llm.client import RANK, LLMClient, is_claude, is_private_mode, is_tee, private_id
 from .llm.errors import error_words, said as one_line, shown_error
-from .llm.secure_http import ACCEPT_ENCODING, ProviderError, loads
+from .llm.secure_http import ACCEPT_ENCODING, USER_AGENT, ProviderError, loads, without_fingerprints
 from .llm.private_mode import (Attestation, Enclave, PrivateModeClient, list_private_models, offers_private_mode,
                                relay_said, relay_url)
 from .netpolicy import check_url, key_problem, scrubbed, shown
@@ -62,9 +62,10 @@ from .usagelog import UsageLog
 MODEL_PATHS = frozenset({("POST", "/v1/messages"), ("POST", "/v1/messages/count_tokens"), ("GET", "/v1/models")})
 # Claude Code's connection-warming probe (HEAD /api/hello): answered here, sent nowhere
 PROBE = ("HEAD", "/api/hello")
-# request headers passed on to the provider; everything else (auth, host, cookies, Claude Code's session id) stays here
-PASS_HEADERS = ("content-type", "accept", "anthropic-version", "anthropic-beta", "user-agent", "x-stainless-retry-count",
-                "x-app")
+# request headers passed on to the provider; everything else (auth, host, cookies, Claude Code's session id) stays here,
+# and so do the headers that describe the software (Claude Code's User-Agent, its SDK's X-Stainless-* retry count): the
+# provider is told the app's fixed User-Agent (secure_http.USER_AGENT), as DA Vibe Manager's gateway (Dec 2026)
+PASS_HEADERS = ("content-type", "accept", "anthropic-version", "anthropic-beta", "x-app")
 # response headers passed back
 RETURN_HEADERS = ("content-type", "request-id", "x-request-id", "retry-after", "x-should-retry",
                   "anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-tokens-remaining")
@@ -949,9 +950,11 @@ class Proxy:
         def make(**options) -> httpx.AsyncClient:
             # only gzip and deflate asked for, and every answer read only so far (read_capped), a pass-through
             # stream held to its 32 MB line
-            return httpx.AsyncClient(timeout=httpx.Timeout(600, connect=30), follow_redirects=False,
-                                     headers={"Accept-Encoding": ACCEPT_ENCODING},
-                                     event_hooks={"response": [refuse_insecure, read_capped]}, **options)
+            # and nothing that describes this computer or the software (secure_http.without_fingerprints)
+            return without_fingerprints(httpx.AsyncClient(
+                timeout=httpx.Timeout(600, connect=30), follow_redirects=False,
+                headers={"Accept-Encoding": ACCEPT_ENCODING, "User-Agent": USER_AGENT},
+                event_hooks={"response": [refuse_insecure, read_capped]}, **options))
         if self._http is not None:
             return self._http
         if is_local(url):
