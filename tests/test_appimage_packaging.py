@@ -167,7 +167,38 @@ def test_every_locked_package_carries_a_hash():
         for package, version, hashes in entries:
             assert "--hash=sha256:" in hashes, f"{name}.lock: {package}=={version}"
     tools = dict(re.findall(r"^([\w.-]+)==(\S+)", (PACKAGING / "lock-requirements.lock").read_text(), re.M))
-    assert (tools["pip"], tools["pip-tools"]) == ("26.2.2", "7.6.1")
+    assert (tools["pip"], tools["pip-tools"]) == ("26.2.2", "7.6.2")
+
+
+def test_each_lock_records_the_command_that_wrote_it():
+    """pip-tools 7.6.1 under click 8.5 wrote --no-index into each lock's header though the lock run never
+    passes it (7.6.2 fixes that): whoever reruns the command a lock names would resolve against no index."""
+    for name in ("requirements", "build-requirements", "sdists", "lock-requirements", "test-requirements"):
+        header = re.search(r"^#    (pip-compile .*)$", (PACKAGING / f"{name}.lock").read_text(), re.M)
+        assert header, name
+        assert "--no-index" not in header[1] and "--generate-hashes" in header[1], header[1]
+        assert header[1].endswith(f"--output-file=packaging/appimage/{name}.lock "
+                                  + ("./pyproject.toml" if name == "requirements" else f"{name}.in"))
+
+
+def test_both_locks_know_each_shared_file_by_the_same_hash():
+    """Every file uv.lock would install from (a package's sdist and wheels) is in the AppImage's lock under
+    the same sha256: the two were relocked to the same releases, not merely to the same version numbers.
+    (The AppImage's lock also lists wheels for Pythons uv.lock leaves out, so it may hold more.)"""
+    text = (PACKAGING / "requirements.lock").read_text()
+    lock = {_name(n): set(re.findall(r"sha256:(\w+)", hashes)) for n, hashes in
+            re.findall(r"^([\w.-]+)(?:\[[^\]]*\])?==\S+((?:\s*\\\s*--hash=sha256:\w+)*)", text, re.M)}
+    shared = 0
+    for package in tomllib.loads((ROOT / "uv.lock").read_text())["package"]:
+        name = _name(package["name"])
+        if name not in lock or "version" not in package:
+            continue
+        files = [package["sdist"]] if "sdist" in package else []
+        files += package.get("wheels", [])
+        assert files, name
+        assert {f["hash"].removeprefix("sha256:") for f in files} <= lock[name], name
+        shared += 1
+    assert shared >= 50
 
 
 # ---------------------------------------------------------------------- what of the build machine gets in

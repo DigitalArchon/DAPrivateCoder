@@ -3,6 +3,6 @@
 # the first whose vendored certifi no longer carries emSign ECC Root CA - G3 (see build.sh); move
 # either deliberately. (DA Assistant's, Nov 2026: the same tools, the same lock.)
 pip==26.2.2
-pip-tools==7.6.1
+pip-tools==7.6.2
 # pip-tools brings setuptools: floored past GHSA-xmj3-9gf7-h52w, as in build-requirements.in
 setuptools>=84.1.0
