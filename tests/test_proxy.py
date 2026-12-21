@@ -645,6 +645,22 @@ def test_an_attestation_is_logged_with_its_suite_and_until_when_it_holds():
                              "UTC; sealed with ML-KEM-768 with X25519 (post-quantum)")
 
 
+async def test_claude_codes_structured_output_is_never_forwarded_to_a_private_model():
+    """NanoGPT's proxy rewrites a json_schema response_format into json_object for every private model but
+    Inkling 2 Small and, from 0.2.35, DeepSeek V4.1 Flash 1214. This app forwards none: the translation takes
+    max_tokens, temperature, top_p, stop_sequences and tool_choice alone, so Claude Code's output_config.format
+    (or the older output_format) never reaches a private model as a response_format, json_schema or other.
+    Should it ever be translated, the proxy's rewrite and its exemptions come with it."""
+    schema = {"type": "json_schema", "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}}
+    for model in ("private/glm-5-3", "private/deepseek-v4-1-flash-1214", "private/inkling-2-small"):
+        fake = FakePrivate()
+        p, _ = make(fake=fake)
+        body = {**message(model), "output_config": {"effort": "low", "format": schema}, "output_format": schema}
+        assert (await call(p, "POST", "/v1/messages", body)).status_code == 200
+        (_, _, _, params) = fake.calls[-1]
+        assert "response_format" not in params and "json_schema" not in json.dumps(params), model
+
+
 async def test_requests_that_arent_json_objects_are_refused():
     p, fake = make()
     assert (await call(p, "POST", "/v1/messages", raw=b"{not json")).status_code == 400
