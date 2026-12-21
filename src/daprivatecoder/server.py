@@ -38,6 +38,18 @@ HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Con
 LAUNCH_SECONDS = 120
 # what a launch code's exchange may send (POST /api/launch, the one call without the token)
 LAUNCH_BODY = 1024
+# what a request still under way as the server stops is answered (create_app's closing)
+CLOSING = "DA Private Coder is closing."
+
+
+class _Closing(Exception):
+    """The server is stopping: the request is answered now (CLOSING), what it waited on let go of."""
+
+
+def _seen(task: asyncio.Task) -> None:
+    """A task let go of: whatever it ends with is read, never "exception was never retrieved"."""
+    if not task.cancelled():
+        task.exception()
 
 
 def peer_uid(peer: tuple | None, server: tuple | None) -> int | None:
@@ -106,9 +118,31 @@ class _Static(StaticFiles):
 
 
 def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[], None] | None = None,
-               launches: Launches | None = None) -> Starlette:
+               launches: Launches | None = None, closing: asyncio.Event | None = None) -> Starlette:
     """`desktop` (app.Desktop, in the app window only) opens the folder chooser; `on_quit` ends the app;
-    `launches`, the one-time codes a browser is opened with, exchanged for the token (POST /api/launch)."""
+    `launches`, the one-time codes a browser is opened with, exchanged for the token (POST /api/launch);
+    `closing`, set on the server's loop as it begins to stop (app.window_server): a call still under way then is
+    answered at once (503, CLOSING), and what it waited on is let go of. The window closed while the page's list of
+    models was still coming (NanoGPT's, slow some days) had uvicorn wait 3 s for it, cancel it and print the
+    CancelledError's traceback, though the app ended as it should (until Dec 2026)."""
+
+    async def until_closing(work):
+        """What the coroutine `work` returns, or _Closing once the server has begun to stop: `work` is cancelled then
+        (a thread it waits on ends on its own, its result unread), as it is if this call itself is."""
+        if closing is None:
+            return await work
+        task = asyncio.ensure_future(work)
+        stopping = asyncio.ensure_future(closing.wait())
+        try:
+            await asyncio.wait({task, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            stopping.cancel()
+            if not task.done():
+                task.cancel()
+                task.add_done_callback(_seen)
+        if not task.done():
+            raise _Closing
+        return task.result()
 
     def api(handler, own=True):
         """`own`: whether a request is the user's own doing, which may ask a locked keyring for its password
@@ -131,7 +165,9 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
                 # opens, a model's hosts drawn): until Nov 2026 those raised a prompt at every start
                 users = own(request) if callable(own) else own
                 with creds.users_own() if users else contextlib.nullcontext():
-                    result = await handler(request, body)
+                    result = await until_closing(handler(request, body))
+            except _Closing:
+                return JSONResponse({"error": CLOSING}, status_code=503, headers=HEADERS)
             except (UserError, ConfigError, EditorError, creds.KeyringUnavailable) as e:
                 return JSONResponse({"error": scrubbed(str(e))}, status_code=400, headers=HEADERS)
             except Exception as e:  # noqa: BLE001 - the window says it, rather than nothing happening

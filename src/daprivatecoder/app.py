@@ -6,6 +6,7 @@ Coder is still open, so the sessions on it go on until Quit. With no tray, closi
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import secrets
 import shlex
@@ -352,6 +353,19 @@ def wait_for_server(thread: threading.Thread, server, again: threading.Event | N
     return True
 
 
+def window_server(config, closing: asyncio.Event):
+    """uvicorn's Server for the window's API, which sets `closing` as it begins to stop, before it waits for the calls
+    still under way: the API answers them then (server.create_app), and none is left for uvicorn to cancel after its
+    graceful 3 s, with a CancelledError's traceback printed (until Dec 2026)."""
+    import uvicorn
+
+    class WindowServer(uvicorn.Server):
+        async def shutdown(self, sockets=None) -> None:
+            closing.set()
+            await super().shutdown(sockets)
+    return WindowServer(config)
+
+
 def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
@@ -409,9 +423,11 @@ def main(argv: list[str] | None = None) -> None:
             GLib.idle_add(lambda: (desktop.window.destroy(), False)[1])
 
     launches = Launches()
-    app = create_app(token, manager, desktop, on_quit=lambda: quit_all(), launches=launches)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", http="h11",
-                                           ws="none", loop="asyncio", lifespan="off", timeout_graceful_shutdown=3))
+    closing = asyncio.Event()
+    app = create_app(token, manager, desktop, on_quit=lambda: quit_all(), launches=launches, closing=closing)
+    server = window_server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", http="h11",
+                                          ws="none", loop="asyncio", lifespan="off", timeout_graceful_shutdown=3),
+                           closing)
     # on a loop whose workers aren't waited for as it ends (leaving.run): asyncio.run gave them 300 s, and Python
     # then waited for each for good (one on a keyring that never answered, say)
     thread = threading.Thread(target=lambda: leaving.run(server.serve()), daemon=True, name="window-server")

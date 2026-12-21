@@ -587,6 +587,58 @@ def test_quit_ends_the_app_with_work_still_waiting_and_its_sessions_stop_at_once
     assert not gate.window_open()
 
 
+def test_a_request_still_under_way_as_the_app_stops_is_answered_and_nothing_is_said_of_it(tmp_path):
+    """The window closed while the page's list of models was still coming (NanoGPT's detailed /models, slow some
+    days): uvicorn waited its 3 s for that request, then cancelled it and printed the CancelledError's traceback
+    ("Cancel 1 running task(s), timeout graceful shutdown exceeded", "Exception in ASGI application"), which the
+    AppImage's smoke test counted as a failure though the app ended as it should (until Dec 2026). A request under
+    way as the server stops is answered there and then (503, closing), what it waited on let go of: the stop is
+    quicker, and nothing is printed of it."""
+    import re
+    import signal
+
+    import httpx
+    began = tmp_path / "listing"
+    more = ("import asyncio, pathlib\n"
+            "async def models(self, profile='private', fresh=False):\n"
+            f"    pathlib.Path({str(began)!r}).touch()\n"
+            "    await asyncio.sleep(600)                 # a download that hasn't finished\n"
+            "manager.Manager.models = models")
+    proc, url, _ = run_app(tmp_path, more=more)
+    answer: list = []
+    try:
+        assert url, proc.stderr.read() if proc.poll() is not None else "no address printed"
+        base, token = re.match(r"(.*)/#t=(.*)", url).groups()
+        # until then, a call is answered as ever
+        assert httpx.get(f"{base}/api/state", headers={"X-Token": token}, timeout=30).status_code == 200
+
+        def listing():
+            try:
+                answer.append(httpx.get(f"{base}/api/models?profile=private", headers={"X-Token": token}, timeout=30))
+            except httpx.HTTPError as e:
+                answer.append(e)
+        asker = threading.Thread(target=listing, daemon=True)
+        asker.start()
+        deadline = time.monotonic() + 10
+        while not began.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert began.exists(), "the list was never asked for"
+        stopped_at = time.monotonic()
+        proc.send_signal(signal.SIGTERM)                  # as the smoke test stops the window, and a logout does
+        out, err = proc.communicate(timeout=20)
+        took = time.monotonic() - stopped_at
+        asker.join(10)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(5)
+    assert proc.returncode == 0 and "exit handlers ran" in out
+    assert "Traceback" not in err and "CancelledError" not in err and "Cancel 1 running task" not in err, err
+    assert took < 2, took                                 # not uvicorn's 3 s of waiting for it
+    assert len(answer) == 1 and isinstance(answer[0], httpx.Response), answer
+    assert answer[0].status_code == 503 and "closing" in answer[0].json()["error"]
+
+
 def test_the_windows_server_that_doesnt_start_is_said_so_in_time(tmp_path):
     more = ("app.SERVER_START_SECONDS = 0.5\nimport uvicorn, asyncio\n"
             "async def never(self, sockets=None): await asyncio.sleep(600)\nuvicorn.Server.serve = never")
