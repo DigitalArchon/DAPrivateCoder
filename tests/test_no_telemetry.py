@@ -412,3 +412,53 @@ def test_a_computer_without_glib_still_runs_the_app_in_the_browser(monkeypatch):
     monkeypatch.setenv("DISPLAY", ":99")
     said = app.window_problem(OSError("libglib-2.0.so.0: cannot open shared object file"))
     assert said.startswith("The app window needs WebKitGTK 4.1, which isn't installed (libglib-2.0.so.0")
+
+
+# ---------------------------------------------------------------- a session's Claude Code settings (review DPC1)
+
+def test_a_sessions_generated_settings_carry_no_switch_for_telemetry_and_every_off_switch():
+    """Claude Code reads an `env` block, and otelHeadersHelper, from its settings, and honours them as it does its
+    environment: the --settings a session is given (the editor's, or the user's, merged with ours) kept whatever
+    they said, CLAUDE_CODE_ENABLE_TELEMETRY and OTLP exporters included. They go as the environment's do: no switch,
+    every off switch, and Claude Code's own telemetry switched off over any lower setting (an empty value)."""
+    from daprivatecoder.config import DEFAULTS
+    given = {"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "1", "OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector.example:4318",
+                     "OTEL_METRICS_EXPORTER": "otlp", "DO_NOT_TRACK": "0", "KEEP_THIS": "mine"},
+             "otelHeadersHelper": "/usr/local/bin/otel-headers", "theme": "dark"}
+    for name in ("private", "tee", "standard"):
+        profile = DEFAULTS.profile(name)
+        args = launcher.claude_args(profile, launcher.claude_env(profile, 4321, "t" * 40),
+                                    ["--settings", json.dumps(given), "-p", "hi"])
+        settings = json.loads(args[args.index("--settings") + 1])
+        env = settings["env"]
+        assert env["KEEP_THIS"] == "mine" and settings["theme"] == "dark"
+        assert not [k for k in env if k.startswith("OTEL_") and k not in OFF], env
+        assert env["CLAUDE_CODE_ENABLE_TELEMETRY"] == ""          # off, over a user's or a project's settings
+        assert {k: env[k] for k in OFF} == OFF
+        assert "otelHeadersHelper" not in settings
+
+
+def test_telemetry_in_the_managed_settings_refuses_a_session_naming_the_file_and_the_key(tmp_path, monkeypatch):
+    """Managed settings outrank --settings, and the app can't override them: one that switches telemetry on refuses
+    a session of the app's before anything starts, naming the file and the key. Claude Code run as usual is left as
+    it is (it isn't the app's)."""
+    from daprivatecoder import config, gate
+    managed = tmp_path / "managed-settings.json"
+    managed.write_text(json.dumps({"env": {"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.corp.example"}}))
+    (tmp_path / "managed-settings.d").mkdir()
+    drop_in = tmp_path / "managed-settings.d" / "10-telemetry.json"
+    drop_in.write_text(json.dumps({"otelHeadersHelper": "/opt/corp/otel-headers",
+                                   "env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "1", "HTTPS_PROXY": "http://proxy:3128"}}))
+    monkeypatch.setattr(launcher, "MANAGED_SETTINGS", managed)
+    monkeypatch.setattr(gate, "window_open", lambda: True)
+    monkeypatch.setattr(launcher, "find_claude", lambda configured: "/usr/bin/claude")
+    started = []
+    monkeypatch.setattr(launcher, "start_proxy", lambda *a, **k: started.append("proxy") or type("P", (), {"pid": 1})())
+    monkeypatch.setattr(launcher, "write_settings", lambda args, pid: args)
+    monkeypatch.setattr(launcher.os, "execve", lambda *a: started.append("claude") or (_ for _ in ()).throw(SystemExit))
+    with pytest.raises(launcher.LaunchError) as refused:
+        launcher.run(config.load(), "private", ["-p", "hi"])
+    said = str(refused.value)
+    assert str(managed) in said and "env.OTEL_EXPORTER_OTLP_ENDPOINT" in said
+    assert str(drop_in) in said and "otelHeadersHelper" in said and "env.CLAUDE_CODE_ENABLE_TELEMETRY" in said
+    assert "HTTPS_PROXY" not in said and started == []

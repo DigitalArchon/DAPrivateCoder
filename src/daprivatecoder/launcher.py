@@ -210,11 +210,58 @@ SEARCH_TOOL = "mcp__daprivatecoder__web_search"
 FETCH_CHECK = [sys.executable, "-I", "-m", "daprivatecoder.identity"]
 
 
+# Claude Code's settings that send telemetry, beside its `env` block: a command whose output becomes the headers of its
+# OpenTelemetry exports
+TELEMETRY_SETTINGS = ("otelHeadersHelper",)
+
+
+def switches_telemetry(name: str, value: str) -> bool:
+    """Whether the variable `name`, set to `value` in Claude Code's settings, switches telemetry on: one that no_telemetry
+    takes out of an environment, an off switch set otherwise than off, or a tracer loaded through it."""
+    from . import no_telemetry
+    if name in no_telemetry.OFF:
+        return str(value) != no_telemetry.OFF[name][0]
+    if name in no_telemetry.INJECTED:
+        return any(marker in str(value) for marker in no_telemetry.INJECTED[name])
+    return any(name.startswith(key) if key.endswith("_") else name == key for key in no_telemetry.SWITCHES)
+
+
+def sealed_settings_env(env: dict[str, str]) -> dict[str, str]:
+    """A session's settings' `env`, as no_telemetry seals an environment (no switch, every off switch), and Claude
+    Code's own telemetry switched off over any lower settings' (a user's, a project's): a settings file can't unset a
+    variable, but an empty value is no value."""
+    from . import no_telemetry
+    out = no_telemetry.child_environment(env)
+    out["CLAUDE_CODE_ENABLE_TELEMETRY"] = ""
+    return out
+
+
+def managed_telemetry(path: Path | None = None) -> list[tuple[str, str]]:
+    """(file, key) for each setting of the managed Claude Code settings (`path` and its drop-ins) that switches telemetry
+    on: they outrank --settings, so the app can't turn it off for a session of its own."""
+    path = MANAGED_SETTINGS if path is None else path
+    drop_ins = path.with_suffix(".d")
+    found: list[tuple[str, str]] = []
+    for p in [path] + (sorted(drop_ins.glob("*.json")) if drop_ins.is_dir() else []):
+        try:
+            data = json.loads(p.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        found += [(str(p), key) for key in TELEMETRY_SETTINGS if data.get(key)]
+        managed_env = data.get("env")
+        if isinstance(managed_env, dict):
+            found += [(str(p), f"env.{name}") for name, value in managed_env.items() if switches_telemetry(name, value)]
+    return found
+
+
 def session_settings(profile: Profile, env: dict[str, str], given: dict | None = None, asks: bool = True) -> dict:
-    """Claude Code's --settings for the session: `given` (any the caller passed), with ours over it.
-    `asks`: Claude Code can ask the user (not `claude -p`)."""
-    out = dict(given or {})
-    out["env"] = {**(out.get("env") or {}), **env}
+    """Claude Code's --settings for the session: `given` (any the caller passed), with ours over it, and as the app's
+    own work nothing in them that switches telemetry on (sealed_settings_env, TELEMETRY_SETTINGS: Claude Code honours
+    a settings file's `env` as its environment). `asks`: Claude Code can ask the user (not `claude -p`)."""
+    out = {k: v for k, v in (given or {}).items() if k not in TELEMETRY_SETTINGS}
+    out["env"] = sealed_settings_env({**(out.get("env") or {}), **env})
     out["model"] = profile.model
     # the effort the session starts at (the window's): the editor's Effort and /effort change it in the
     # session, and --effort from the start; the proxy runs the model at whatever Claude Code asks for
@@ -583,6 +630,11 @@ def run(cfg: Config, profile_name: str, argv: list[str]):
     binary = wrapped or find_claude(cfg.claude)
     if quick:
         os.execv(binary, [binary, *args])
+    telemetry = managed_telemetry()
+    if telemetry:
+        raise LaunchError("Your managed Claude Code settings switch telemetry on, which they don't let DA Private Coder "
+                          "turn off, so Claude Code wasn't started: " + "; ".join(f"{key} in {where}" for where, key in telemetry)
+                          + ". Ask whoever manages those settings, or run Claude Code as usual.")
     token = secrets.token_urlsafe(32)
     sock = listen()
     env = claude_env(profile, sock.getsockname()[1], token)
