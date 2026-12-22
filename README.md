@@ -406,7 +406,7 @@ session needs DA Private Coder open.
 | `daprivatecoder check [--profile NAME]` | Attest the enclaves (a TEE profile's models too); list the models, their prices, and any your profile uses that are gone |
 | `daprivatecoder log [-n N]` | The last requests and searches: model, sealed or not, tokens, cost |
 | `daprivatecoder status` | What is set up here |
-| `daprivatecoder check-telemetry` | Whether anything could send telemetry from it (nothing does: see [No telemetry](docs/security-and-privacy.md#no-telemetry)) |
+| `daprivatecoder check-telemetry` | What it can see in a running copy that could send telemetry: a switch set, an off switch missing, known telemetry code loaded (see [No telemetry](docs/security-and-privacy.md#no-telemetry)) |
 
 In `claude -p` (no one to ask), the web search tool runs only if you allow it:
 `--allowedTools mcp__daprivatecoder__web_search`.
