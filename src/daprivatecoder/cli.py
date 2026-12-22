@@ -228,15 +228,16 @@ def _editor(args) -> int:
 # ---------------------------------------------------------------------- looking
 
 def _check_telemetry(args) -> int:
-    """What, if anything, could send telemetry from DA Private Coder now (no_telemetry.problems): nothing, once the
+    """What, if anything, this copy can see now that could send telemetry (no_telemetry.problems): nothing, once the
     package has sealed its environment, unless telemetry code got in before it (then it wouldn't have started)."""
     from . import no_telemetry
     found = no_telemetry.problems()
     if found:
         print("DA Private Coder could send telemetry:", *(f"  {p}" for p in found), sep="\n")
         return 1
-    print("DA Private Coder sends no telemetry: no switch for it is set, every off switch is (for it and the programs "
-          "it runs), and no telemetry code is loaded.")
+    print("DA Private Coder found nothing that would send telemetry: no switch for it is set, every off switch is "
+          "(for it and the programs it runs), no known telemetry code is loaded. This checks only this copy of the "
+          "app as it runs.")
     return 0
 
 

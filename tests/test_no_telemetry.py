@@ -116,7 +116,8 @@ def test_the_check_says_nothing_is_wrong_in_a_hostile_environment_once_sealed(tm
     """Every switch set, as an environment might hold them: `daprivatecoder check-telemetry` finds none of them left
     (seal() took them out first) and every off switch set."""
     out = _source_run(tmp_path, "check-telemetry", extra=HOSTILE)
-    assert out.returncode == 0 and "sends no telemetry" in out.stdout, out.stdout + out.stderr
+    assert out.returncode == 0 and "found nothing that would send telemetry" in out.stdout, out.stdout + out.stderr
+    assert "This checks only this copy of the app as it runs." in out.stdout
 
 
 # ---------------------------------------------------------------- the app's own work: the sealed environment
@@ -210,7 +211,7 @@ def test_the_users_own_claude_code_run_as_usual_keeps_their_environment_end_to_e
     assert not [k for k in no_telemetry.OFF if k not in HOSTILE and k in seen], "none of the app's off switches"
     assert not [k for k in seen if k.startswith(("DAPRIVATECODER_", "ANTHROPIC_BASE"))]
     sealed = _source_run(folder, "check-telemetry", extra=HOSTILE)
-    assert sealed.returncode == 0 and "sends no telemetry" in sealed.stdout
+    assert sealed.returncode == 0 and "found nothing that would send telemetry" in sealed.stdout
 
 
 def test_the_browser_is_started_with_the_users_own_environment(monkeypatch, tmp_path):
