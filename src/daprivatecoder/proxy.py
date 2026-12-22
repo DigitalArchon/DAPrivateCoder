@@ -1651,6 +1651,11 @@ def answered_as_it_stops(app, closing: asyncio.Event):
                 sent["ended"] = True
             await send(message)
 
+        if closing.is_set():
+            # begun to stop already: nothing is begun, and the request is answered so (review, Dec 2026: scheduled
+            # first, a quick one could be answered 200 after the stop)
+            await Proxy._error(Refused(503, STOPPING, "api_error"))(scope, receive, send)
+            return
         work = asyncio.ensure_future(app(scope, receive, passing))
         stopping = asyncio.ensure_future(closing.wait())
         cut = False

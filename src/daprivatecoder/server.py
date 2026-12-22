@@ -46,6 +46,10 @@ class _Closing(Exception):
     """The server is stopping: the request is answered now (CLOSING), what it waited on let go of."""
 
 
+class _NotAnObject(ValueError):
+    """A call's body that isn't a JSON object, as the window says it (400)."""
+
+
 def _seen(task: asyncio.Task) -> None:
     """A task let go of: whatever it ends with is read, never "exception was never retrieved"."""
     if not task.cancelled():
@@ -131,6 +135,11 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
         (a thread it waits on ends on its own, its result unread), as it is if this call itself is."""
         if closing is None:
             return await work
+        if closing.is_set():
+            # begun to stop already: nothing more is begun (review, Dec 2026: scheduled first, a settings change could
+            # start after the stop)
+            work.close()
+            raise _Closing
         task = asyncio.ensure_future(work)
         stopping = asyncio.ensure_future(closing.wait())
         try:
@@ -147,27 +156,34 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
     def api(handler, own=True):
         """`own`: whether a request is the user's own doing, which may ask a locked keyring for its password
         (creds.users_own); a function of the request for a route the page also calls by itself."""
+        async def answer(request: Request):
+            try:
+                # JSON from outside: nested past 200 levels refused as no JSON (llm/secure_http.loads), never a crash
+                body = loads(await request.body()) if request.method == "POST" and await request.body() else {}
+            except ValueError:
+                raise _NotAnObject("That wasn't JSON.") from None
+            if not isinstance(body, dict):
+                raise _NotAnObject("That wasn't a JSON object.")
+            # what the user did in the window may ask a locked keyring for its password (creds.users_own): never
+            # what the page asks by itself (its look at what is set up every 20 s, the model list it loads as it
+            # opens, a model's hosts drawn): until Nov 2026 those raised a prompt at every start
+            users = own(request) if callable(own) else own
+            with creds.users_own() if users else contextlib.nullcontext():
+                return await handler(request, body)
+
         async def endpoint(request: Request) -> Response:
             given = request.headers.get("x-token")
             # as bytes: a header with characters beyond ASCII is a wrong token, not an error
             if given is None or not hmac.compare_digest(given.encode("utf-8", "surrogateescape"), token.encode()):
                 return JSONResponse({"error": "This page isn't DA Private Coder's window."}, status_code=403, headers=HEADERS)
             try:
-                # JSON from outside: nested past 200 levels refused as no JSON (llm/secure_http.loads), never a crash
-                body = loads(await request.body()) if request.method == "POST" and await request.body() else {}
-            except ValueError:
-                return JSONResponse({"error": "That wasn't JSON."}, status_code=400, headers=HEADERS)
-            if not isinstance(body, dict):
-                return JSONResponse({"error": "That wasn't a JSON object."}, status_code=400, headers=HEADERS)
-            try:
-                # what the user did in the window may ask a locked keyring for its password (creds.users_own): never
-                # what the page asks by itself (its look at what is set up every 20 s, the model list it loads as it
-                # opens, a model's hosts drawn): until Nov 2026 those raised a prompt at every start
-                users = own(request) if callable(own) else own
-                with creds.users_own() if users else contextlib.nullcontext():
-                    result = await until_closing(handler(request, body))
+                # the body read and the call alike within the stop (until_closing): one whose body stops coming, or
+                # that arrives once the window has begun to stop, is answered so and never begun (review, Dec 2026)
+                result = await until_closing(answer(request))
             except _Closing:
                 return JSONResponse({"error": CLOSING}, status_code=503, headers=HEADERS)
+            except _NotAnObject as e:
+                return JSONResponse({"error": str(e)}, status_code=400, headers=HEADERS)
             except (UserError, ConfigError, EditorError, creds.KeyringUnavailable) as e:
                 return JSONResponse({"error": scrubbed(str(e))}, status_code=400, headers=HEADERS)
             except Exception as e:  # noqa: BLE001 - the window says it, rather than nothing happening
