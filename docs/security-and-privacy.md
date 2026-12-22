@@ -676,9 +676,11 @@ on, its sessions stopping at their next request, or where their reply is.
 
 ## No telemetry
 
-DA Private Coder contains no telemetry, analytics or crash reporting of its own. It switches off the
-telemetry mechanisms of the libraries and programs it uses, removes identifying headers from its
-requests, refuses to start when known telemetry code was loaded into it first, and its build checks
+DA Private Coder contains no telemetry, analytics or crash reporting of its own, and has never sent
+any. Some of the libraries it uses have reporting built in, which stays off unless something outside
+the app switches it on, and the app never does; its own Claude Code sessions run with Claude Code's
+reporting switched off. It closes the known ways a setting or code from outside could switch any of
+it on, removes identifying headers from its requests, refuses to start when known telemetry code was loaded into it first, and its build checks
 that no known reporting package ships. What that covers, and how far it goes:
 
 - **The known switches are turned off.** As it starts, before anything else, the app takes out of
