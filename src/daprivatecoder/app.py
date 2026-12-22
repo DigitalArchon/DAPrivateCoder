@@ -286,11 +286,14 @@ def browser_opener(port: int, launches):
     return open_in_browser
 
 
-def window_problem() -> str | None:
+def window_problem(girepository: Exception | None = None) -> str | None:
     """Why the app window can't open here (no WebKitGTK, no display), or None if it can. The bundled girepository's
-    typelibs are named first (_bundled_girepository: main calls it, before any thread starts)."""
+    typelibs are named first (_bundled_girepository: main calls it, before any thread starts), and what stopped that
+    (`girepository`: no GLib on this computer at all) means no window, said as any other."""
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         return "There is no graphical display."
+    if girepository is not None:
+        return f"The app window needs WebKitGTK 4.1, which isn't installed ({girepository}). Install it ({WEBKIT_INSTALL})"
     try:
         import gi
         from gi.repository import GLib
@@ -381,11 +384,17 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--port", type=int, default=0, help="port to listen on (default: random)")
     args = ap.parse_args(argv)
     own_dialogs()                    # before GTK's first dialog, which reads it once
+    girepository = None
     if not (args.browser or args.no_open):
         # the bundled girepository's typelibs, which GTK reads from the environment, named now: every write to the
         # environment comes before any thread starts (the single-instance claim's, below), since a setenv while
-        # another thread reads the environment can crash the process (Dec 2026)
-        _bundled_girepository()
+        # another thread reads the environment can crash the process (Dec 2026). What stops it (a computer without
+        # GLib, where the bundled girepository can't load) means no window: said by window_problem, as it was when
+        # this ran there, and the app runs in the browser
+        try:
+            _bundled_girepository()
+        except Exception as e:  # noqa: BLE001 - a library that won't load: all mean "no window"
+            girepository = e
 
     # one copy at a time: a second launch (the menu, while this one is in the tray) brings this one up
     from . import tray as tray_mod
@@ -407,7 +416,7 @@ def main(argv: list[str] | None = None) -> None:
     use_browser = args.browser or args.no_open
     notice = ""
     if not use_browser:
-        problem = window_problem()
+        problem = window_problem(girepository)
         if problem:
             use_browser, notice = True, f"{problem}. Running in your web browser until then."
             print(notice, file=sys.stderr)

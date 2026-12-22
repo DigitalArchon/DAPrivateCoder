@@ -395,3 +395,20 @@ def test_every_write_to_the_environment_comes_before_any_thread_starts(monkeypat
         raise AssertionError(f"the environment written to: {args}")
     with mock.patch.object(os, "putenv", refused), mock.patch.object(os, "unsetenv", refused):
         app.window_problem()
+
+
+def test_a_computer_without_glib_still_runs_the_app_in_the_browser(monkeypatch):
+    """Named before any thread starts, the bundled girepository still can't load where there is no GLib at all (a
+    container, a server): that means no window, said as before, and the app runs in the browser, never a traceback
+    (it was, in the release candidate's smoke test on Ubuntu's and Debian's bare images, Dec 2026)."""
+    from daprivatecoder import app, tray
+
+    def no_glib():
+        raise OSError("libglib-2.0.so.0: cannot open shared object file: No such file or directory")
+    monkeypatch.setattr(app, "own_dialogs", lambda: None)
+    monkeypatch.setattr(app, "_bundled_girepository", no_glib)
+    monkeypatch.setattr(tray, "claim_single_instance", lambda on_show: (False, "window"))
+    app.main([])                                    # no traceback: it reached the claim
+    monkeypatch.setenv("DISPLAY", ":99")
+    said = app.window_problem(OSError("libglib-2.0.so.0: cannot open shared object file"))
+    assert said.startswith("The app window needs WebKitGTK 4.1, which isn't installed (libglib-2.0.so.0")
