@@ -287,11 +287,11 @@ def browser_opener(port: int, launches):
 
 
 def window_problem() -> str | None:
-    """Why the app window can't open here (no WebKitGTK, no display), or None if it can."""
+    """Why the app window can't open here (no WebKitGTK, no display), or None if it can. The bundled girepository's
+    typelibs are named first (_bundled_girepository: main calls it, before any thread starts)."""
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         return "There is no graphical display."
     try:
-        _bundled_girepository()
         import gi
         from gi.repository import GLib
 
@@ -381,6 +381,11 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--port", type=int, default=0, help="port to listen on (default: random)")
     args = ap.parse_args(argv)
     own_dialogs()                    # before GTK's first dialog, which reads it once
+    if not (args.browser or args.no_open):
+        # the bundled girepository's typelibs, which GTK reads from the environment, named now: every write to the
+        # environment comes before any thread starts (the single-instance claim's, below), since a setenv while
+        # another thread reads the environment can crash the process (Dec 2026)
+        _bundled_girepository()
 
     # one copy at a time: a second launch (the menu, while this one is in the tray) brings this one up
     from . import tray as tray_mod

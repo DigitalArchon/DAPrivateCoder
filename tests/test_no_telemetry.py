@@ -372,3 +372,26 @@ def test_the_app_starts_and_works_in_an_environment_that_asks_for_telemetry_of_e
         if proc.poll() is None:
             proc.kill()
             proc.wait(5)
+
+
+def test_every_write_to_the_environment_comes_before_any_thread_starts(monkeypatch):
+    """The window's own writes (GTK_USE_PORTAL, own_dialogs; GI_TYPELIB_PATH, _bundled_girepository) happen first in
+    app.main, before the single-instance claim starts its listener's thread, and nothing after them writes: what
+    decides whether the window can open (window_problem) writes nothing."""
+    from unittest import mock
+
+    from daprivatecoder import app, tray
+    order: list[str] = []
+    monkeypatch.setattr(app, "own_dialogs", lambda: order.append("GTK_USE_PORTAL"))
+    monkeypatch.setattr(app, "_bundled_girepository", lambda: order.append("GI_TYPELIB_PATH"))
+    monkeypatch.setattr(tray, "claim_single_instance", lambda on_show: (order.append("thread"), (False, "window"))[1])
+    app.main([])                                    # another copy runs: it ends at the claim
+    assert order == ["GTK_USE_PORTAL", "GI_TYPELIB_PATH", "thread"]
+    order.clear()
+    app.main(["--browser"])                         # no window: nothing of GTK's is named
+    assert order == ["GTK_USE_PORTAL", "thread"]
+
+    def refused(*args):
+        raise AssertionError(f"the environment written to: {args}")
+    with mock.patch.object(os, "putenv", refused), mock.patch.object(os, "unsetenv", refused):
+        app.window_problem()
