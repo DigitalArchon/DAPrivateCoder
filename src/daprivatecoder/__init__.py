@@ -7,4 +7,4 @@ from . import no_telemetry
 
 no_telemetry.seal()
 
-__version__ = "0.1.0b14"
+__version__ = "0.1.0b15"
