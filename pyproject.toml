@@ -14,7 +14,10 @@ dependencies = [
     # The chat-completions stream types the private models reply in (llm/client.py)
     "openai>=3.37",
     # The proxy (proxy.py), the window's server (server.py) and their clients
-    "starlette>=1.9",
+    # 1.11.0 fixes Starlette's advisories of Dec 2026 (GHSA-g2cf-gvmv-xqv6: a multipart charset that blocks the
+    # event loop, GHSA-r9ph-x68w-rx5r, GHSA-c375-xmjr-3hg8); 1.11.1 and 1.11.2 harden the route matching the
+    # window's and the proxy's servers rely on. Both locks ship 1.11.2; the floor keeps a source install there too
+    "starlette>=1.11.2",
     "uvicorn>=0.54",
     "httpx>=0.28.1",
     # The NanoGPT key lives in the OS keyring (creds.py)

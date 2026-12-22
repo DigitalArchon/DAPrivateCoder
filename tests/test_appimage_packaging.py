@@ -52,6 +52,9 @@ def test_both_locks_meet_every_floor_pyproject_sets():
     floors = [re.fullmatch(r"([A-Za-z0-9_.-]+)>=([0-9.]+)", d).groups() for d in deps if ">=" in d]
     assert ("pyasn1", "0.6.5") in floors and ("dnspython", "2.9.2") in floors
     assert ("cryptography", "50.0.2") in floors and ("httpx2", "2.18.0") in floors
+    # Starlette's three advisories of Dec 2026 (GHSA-g2cf-gvmv-xqv6 among them) are fixed in 1.11.0, and 1.11.1 and
+    # 1.11.2 harden the route matching the window's and the proxy's servers rely on: no source install below it
+    assert ("starlette", "1.11.2") in floors
     for pins in (lock_pins(), uv_pins()):
         for name, floor in floors:
             if _name(name) in pins:

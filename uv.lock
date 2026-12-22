@@ -524,7 +524,7 @@ requires-dist = [
     { name = "pyasn1", specifier = ">=0.6.5" },
     { name = "pyhpke", specifier = "==0.6.5" },
     { name = "pywebview", specifier = ">=6.2" },
-    { name = "starlette", specifier = ">=1.9" },
+    { name = "starlette", specifier = ">=1.11.2" },
     { name = "tinfoil", specifier = "==0.15.0" },
     { name = "tinfoil-ehbp", specifier = "==0.8.0" },
     { name = "urllib3", specifier = ">=2.8.1" },
