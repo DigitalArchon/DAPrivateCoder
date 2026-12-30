@@ -694,3 +694,32 @@ async def test_the_proxys_sealing_client_says_when_the_sealed_reply_has_begun():
     kinds = [kind for kind, _ in await collect(client)]
     assert kinds[0] == "open" and kinds.count("open") == 1 and kinds[1] == "text" and kinds[-1] == "done"
     assert inspect.signature(Proxy).parameters["private_client"].default is OpenedPrivateClient
+
+
+# NanoGPT refuses a private reply that came from another model than the one it authorised, and pauses Private Mode on the
+# whole account after a few (live, Dec 30 2026, in these words)
+PAUSED = ('{"error":{"message":"Private Mode is paused for this account after repeated responses for a different model '
+          'than the one authorized. Please retry later.","type":"invalid_request_error","code":'
+          '"private_model_mismatch_paused"}}')
+
+
+@pytest.mark.parametrize(("status", "body", "said"), [
+    (429, PAUSED, "has paused Private Mode on your account"),
+    (502, PAUSED.replace("_paused", ""), "was answered as another model")])
+async def test_a_private_model_answered_as_another_is_final_and_says_what_to_do(status, body, said):
+    """Asking again is what brings the pause on, so the refusal says that it is final, whatever its status."""
+    relay = Relay(replies=[(status, body)])
+    with pytest.raises(PrivateModeError, match=said) as e:
+        await collect(relay.client())
+    assert e.value.final and e.value.status_code == status and len(relay.requests) == 1
+    relay = Relay(preflight_status=status, preflight_text=body)
+    with pytest.raises(PrivateModeError, match=said) as e:
+        await collect(relay.client())
+    assert e.value.final and not relay.requests and len(relay.preflights) == 1
+
+
+@pytest.mark.parametrize("body", ["", "Busy", "[1]", '{"error":"Busy"}', '{"error":{"code":5}}', "[" * 5000])
+async def test_any_other_refusal_of_the_relay_may_be_asked_again(body):
+    with pytest.raises(PrivateModeError) as e:
+        await collect(Relay(replies=[(503, body)]).client())
+    assert not e.value.final

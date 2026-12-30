@@ -749,6 +749,19 @@ async def test_a_request_the_provider_refuses_is_told_by_its_status_and_asked_ag
     assert "your balance with NanoGPT is too low for this request" in said and "Top it up" in said
 
 
+async def test_claude_code_is_told_not_to_ask_again_for_a_private_model_answered_as_another():
+    """Up to ten more requests for it, and NanoGPT pauses Private Mode on the whole account (Dec 30 2026)."""
+    from daprivatecoder.llm.private_mode import MISMATCH_PAUSED, not_again
+    for status, code in ((429, MISMATCH_PAUSED), (502, "private_model_mismatch")):
+        error = nanogpt_refused(status, not_again('{"error":{"code":"%s"}}' % code))
+        error.final = True
+        for stream in (True, False):
+            p, fake = make(fake=Refusing(error))
+            r = await call(p, "POST", "/v1/messages", message("private/kimi-k3", stream=stream))
+            assert r.status_code == 400 and r.headers["x-should-retry"] == "false", (status, stream)
+            assert "Private Mode on your account" in r.json()["error"]["message"]
+
+
 async def test_a_request_the_provider_refuses_is_logged_once_as_sent(tmp_path):
     """It was logged as the request sent, with how it went, and again as one refused here, before anything was
     sent: Usage showed a second row, "not sent", for a request NanoGPT had refused. One refused here is logged once
