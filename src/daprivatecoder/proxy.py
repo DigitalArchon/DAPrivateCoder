@@ -1104,9 +1104,8 @@ class Proxy:
             found = check(reply, name_upstream=True) if named else check(reply)
             # a ReplyCheck (AttestedTee.check), or a bare mark from a check of another making
             mark = getattr(found, "mark", found)
-            # whether its receipt was read under the attested keys and held: a model attested itself is verified
-            # by its own key's signature without one, and the window's tooltip says which (DA Toolkit's review,
-            # Nov 2026)
+            # whether its receipt was read under the attested keys and held, as for each since Dec 30 2026
+            # (llm/tee.py check): a line logged before may say otherwise, and the window's tooltip then does
             receipt = getattr(found, "receipt", None)
             return str(mark), (getattr(found, "upstream", None) if named else None), \
                 (receipt if mark in ("verified", "signed") and isinstance(receipt, bool) else None)
