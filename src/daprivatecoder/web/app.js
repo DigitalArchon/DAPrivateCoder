@@ -851,10 +851,10 @@ const TEE_CLEAR = " What was sent passed NanoGPT's servers in the clear: a priva
 // a model RedPill serves, the enclave attested is RedPill's gateway, and the machine that ran the model is the
 // gateway's word (SealedLore's TEE_MARK_TIPS, Nov 11 2026)
 const REPLY = {
-  verified: ["tee", "TEE, reply verified", "Reply verified: the attested enclave's key signed this reply's record, and the record is for the exact text that came back (the price RedPill puts at a reply's end, which NanoGPT takes out, put back first). For a model RedPill serves, that enclave is RedPill's gateway, which passed the request on to the machine running the model: the gateway's signed receipt, read too, says that machine was verified, which is the gateway's word, not checked by this app. No measurement of the software is compared either." + TEE_CLEAR],
+  verified: ["tee", "TEE, reply verified", "Reply verified: the attested enclave's key signed this reply's record, and the record is for the exact text that came back (the price RedPill puts at a reply's end, which NanoGPT takes out, put back first). For a model RedPill serves, that enclave is RedPill's gateway, which passed the request on to the machine running the model: the gateway's signed receipt, read too, says that machine was verified, which is the gateway's word, not checked by this app, and that the reply was served after this request was sent. No measurement of the software is compared either." + TEE_CLEAR],
   signed: ["tee", "TEE, reply signed", "Reply signed: the attested enclave's key signed this reply's record, but NanoGPT rebuilds this model's replies, so the text couldn't be compared with it, and a change on the way here wouldn't show. As for a verified reply, the machine running the model is the gateway's word." + TEE_CLEAR],
   failed: ["bad", "TEE ⚠ reply check failed", "This reply doesn't match its record: not signed by the attested key, not the text that was signed, or its receipt doesn't hold (another key, another reply, one served before this request was sent, or a model that wasn't verified). Its enclave is attested again before anything more is sent to it."],
-  unchecked: ["warn", "TEE ⚠ reply not verified", "Not verified: no signed record of this reply could be read (this model's provider keeps none, as Chutes doesn't, or the check couldn't be made), or the reply couldn't be compared with it (changed by NanoGPT in a way that couldn't be told from the price it takes out), so nothing shows it came from the enclave that was attested. NanoGPT routes each request, and a model may be served elsewhere when its provider is busy." + TEE_CLEAR],
+  unchecked: ["warn", "TEE ⚠ reply not verified", "Not verified: no signed record of this reply could be read (this model's provider keeps none, as Chutes doesn't, or the check couldn't be made), its record came with no receipt this app could read (which is what says when a reply was served), or the reply couldn't be compared with it (changed by NanoGPT in a way that couldn't be told from the price it takes out), so nothing shows it came from the enclave that was attested. NanoGPT routes each request, and a model may be served elsewhere when its provider is busy." + TEE_CLEAR],
   checking: ["tee", "TEE, checking reply", "The reply is being checked against the record its attested enclave signed." + TEE_CLEAR],
 };
 // a TEE request with no reply to check (refused, stopped or cut short, or logged before replies were checked): sent
@@ -879,9 +879,9 @@ function sentChip(r) {
 }
 
 // A TEE reply's tooltip, by whether its receipt was read under the attested keys and held (r.reply_receipt:
-// proxy.py's tee_reply line). A model attested itself is verified by its own key's signature, with or without one,
-// and the tooltip said a receipt was read either way (DA Toolkit's review, Nov 2026; DA Vibe Manager's teeTip).
-// Without one it says so, and what the signature alone shows; a line logged before Nov 13 2026 doesn't say whether
+// proxy.py's tee_reply line), as for every reply verified or signed since Dec 30 2026 (DA Vibe Manager's teeTip).
+// A line logged before may be verified by its key's signature alone: its tooltip says so, and what that shows; one
+// logged before Nov 13 2026 doesn't say whether
 // one was read, and its tooltip says that.
 function replyTip(r) {
   const tip = REPLY[r.reply][2];
@@ -891,8 +891,8 @@ function replyTip(r) {
     : "but the reply's text can't be compared with it (NanoGPT rebuilds this model's replies), so a change on the way here wouldn't show";
   return `Checked against the attested signing key: that key signed this reply's record, ${compared}. No receipt was read `
     + "(none came with the record, or the attestation kept no receipt keys to read one by). So for a model RedPill serves, "
-    + "nothing here says the machine running the model was verified: the signature shows the reply passed through the "
-    + "attested gateway." + TEE_CLEAR;
+    + "nothing here says the machine running the model was verified, or when the reply was served: the signature shows it "
+    + "passed through the attested gateway. A reply checked today would read \"not verified\"." + TEE_CLEAR;
 }
 
 // The suite a sealed request went with, or an attestation's key seals with (llm/tinfoil_v3.py): Tinfoil V3's hpke-pq

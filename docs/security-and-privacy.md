@@ -482,7 +482,7 @@ sent to, and said.
 
 **After each reply**, once it has reached Claude Code (it is never held up or changed), the app
 fetches the record NanoGPT keeps of it, signed by an attested key, and checks it against the exact
-bytes that came back; and where the gateway kept a signed receipt for the reply, that too, under
+bytes that came back; and the gateway's signed receipt for the reply too, under
 the attested keys: for the same exchange, served after this request was sent (so not an earlier reply
 handed back by whoever relays it), saying the machine the reply came from was verified, which is the
 gateway's word. The receipt's time is held to this computer's clock, give or take five minutes, so a
@@ -491,14 +491,14 @@ checked the same way. **Usage** and **Running now** mark each TEE request with w
 check found:
 
 - **TEE, reply verified**: the attested key signed this reply's record, for the exact text that
-  came back, and its receipt (where read) holds.
+  came back, and its receipt holds.
 - **TEE, reply signed**: signed by the attested key, but NanoGPT rebuilds this model's replies, so
   the text can't be compared with the record.
 - **TEE ⚠ reply not verified**: no record of the reply could be read (Chutes keeps none, or the
   check couldn't be made), or NanoGPT said it changed the reply and whether that was only the price
-  (below) couldn't be told, so nothing shows it came from the attested enclave. A model attested
-  through the gateway alone has its own enclave only as the gateway's word, so a reply of it with
-  no receipt that holds is marked so too.
+  (below) couldn't be told, so nothing shows it came from the attested enclave. A record that
+  comes with no receipt the app can read is marked so too: only the receipt says when the reply was
+  served, and that the model's own enclave answered.
 - **TEE ⚠ reply check failed**: the reply doesn't match its record, or its receipt doesn't hold
   (another key, another reply, one served before this request was sent). The app attests the model
   again before anything more is sent to it.
@@ -510,8 +510,8 @@ proves that nothing else was changed, since the hash covers every byte; where no
 fails.
 
 Hovering over a mark says what it means, what in it is the gateway's word, whether the reply's receipt
-was read (a model attested by its own key is verified by that key's signature, with a receipt or
-without; without one, nothing says the machine running the model was verified), and that what was
+was read (one logged by an earlier version may be verified without: nothing then says when it was
+served, or that the machine running the model was verified), and that what was
 sent passed NanoGPT in the clear. The request itself is marked only as far as its reply shows: **Running
 now** says it was received by the attested TEE (its gateway, for a model RedPill serves) only when
 its reply is verified or signed. A request with no reply to check, because it was refused, stopped
