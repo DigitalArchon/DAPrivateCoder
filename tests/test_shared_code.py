@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parents[1] / "src" / "daprivatecoder" / "llm"
 CANONICAL = Path(__file__).resolve().parents[1].parent / "DAToolkit" / "src" / "datoolkit" / "llm"
 SEALEDLORE = Path(__file__).resolve().parents[1].parent / "SealedLore" / "src" / "sealedlore" / "providers"
 SHARED = ("tee.py", "private_mode.py", "dcap.py", "nras.py", "ethsig.py", "sdk_guard.py", "errors.py", "privacy.py",
-          "tinfoil_direct.py", "chutes_e2ee.py", "chutes_client.py", "tinfoil_v3.py")
+          "tinfoil_direct.py", "chutes_e2ee.py", "chutes_client.py", "tinfoil_v3.py", "tee_price.py")
 _PACKAGES = re.compile(r"\b(datoolkit|davibemanager|daprivatecoder)\b|\b(DATOOLKIT|DAVIBEMANAGER|DAPRIVATECODER)(?=_)")
 _NAMES = re.compile(r"DA Toolkit|DA Vibe Manager|DA Private Coder")
 

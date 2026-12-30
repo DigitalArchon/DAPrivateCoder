@@ -851,10 +851,10 @@ const TEE_CLEAR = " What was sent passed NanoGPT's servers in the clear: a priva
 // a model RedPill serves, the enclave attested is RedPill's gateway, and the machine that ran the model is the
 // gateway's word (SealedLore's TEE_MARK_TIPS, Nov 11 2026)
 const REPLY = {
-  verified: ["tee", "TEE, reply verified", "Reply verified: the attested enclave's key signed this reply's record, and the record is for the exact text that came back. For a model RedPill serves, that enclave is RedPill's gateway, which passed the request on to the machine running the model: the gateway's signed receipt, read too, says that machine was verified, which is the gateway's word, not checked by this app. No measurement of the software is compared either." + TEE_CLEAR],
+  verified: ["tee", "TEE, reply verified", "Reply verified: the attested enclave's key signed this reply's record, and the record is for the exact text that came back (the price RedPill puts at a reply's end, which NanoGPT takes out, put back first). For a model RedPill serves, that enclave is RedPill's gateway, which passed the request on to the machine running the model: the gateway's signed receipt, read too, says that machine was verified, which is the gateway's word, not checked by this app. No measurement of the software is compared either." + TEE_CLEAR],
   signed: ["tee", "TEE, reply signed", "Reply signed: the attested enclave's key signed this reply's record, but NanoGPT rebuilds this model's replies, so the text couldn't be compared with it, and a change on the way here wouldn't show. As for a verified reply, the machine running the model is the gateway's word." + TEE_CLEAR],
   failed: ["bad", "TEE ⚠ reply check failed", "This reply doesn't match its record: not signed by the attested key, not the text that was signed, or its receipt doesn't hold (another key, another reply, one served before this request was sent, or a model that wasn't verified). Its enclave is attested again before anything more is sent to it."],
-  unchecked: ["warn", "TEE ⚠ reply not verified", "Not verified: no signed record of this reply could be read (this model's provider keeps none, as Chutes doesn't, or the check couldn't be made), so nothing shows it came from the enclave that was attested. NanoGPT routes each request, and a model may be served elsewhere when its provider is busy." + TEE_CLEAR],
+  unchecked: ["warn", "TEE ⚠ reply not verified", "Not verified: no signed record of this reply could be read (this model's provider keeps none, as Chutes doesn't, or the check couldn't be made), or the reply couldn't be compared with it (changed by NanoGPT in a way that couldn't be told from the price it takes out), so nothing shows it came from the enclave that was attested. NanoGPT routes each request, and a model may be served elsewhere when its provider is busy." + TEE_CLEAR],
   checking: ["tee", "TEE, checking reply", "The reply is being checked against the record its attested enclave signed." + TEE_CLEAR],
 };
 // a TEE request with no reply to check (refused, stopped or cut short, or logged before replies were checked): sent
@@ -887,7 +887,7 @@ function replyTip(r) {
   const tip = REPLY[r.reply][2];
   if (!["verified", "signed"].includes(r.reply) || r.reply_receipt === true) return tip;
   if (r.reply_receipt !== false) return `${tip} Whether a receipt was read for this reply wasn't kept with it (it was logged by an earlier version).`;
-  const compared = r.reply === "verified" ? "and the record is for the exact text that came back"
+  const compared = r.reply === "verified" ? "and the record is for the exact text that came back (the price RedPill puts at a reply's end, which NanoGPT takes out, put back first)"
     : "but the reply's text can't be compared with it (NanoGPT rebuilds this model's replies), so a change on the way here wouldn't show";
   return `Checked against the attested signing key: that key signed this reply's record, ${compared}. No receipt was read `
     + "(none came with the record, or the attestation kept no receipt keys to read one by). So for a model RedPill serves, "

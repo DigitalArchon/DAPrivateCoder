@@ -252,7 +252,9 @@ whose evidence can't be read or whose attestation isn't done within three minute
 drops the attestations made with the old one: each model is attested again with it.
 
 Each reply is then checked against the record NanoGPT keeps of it, signed by an attested key: the
-record's hash of the reply must be that of the exact bytes that came, and where RedPill's gateway
+record's hash of the reply must be that of the exact bytes that came (since December 2026 NanoGPT
+takes the price RedPill charged out of each reply after it was signed: the app works that price out,
+asking nobody, and puts it back first, which proves nothing else was changed), and where RedPill's gateway
 keeps a signed receipt, it must hold too, under the attested keys: for this reply, served after this
 request was sent (so not an earlier reply handed back), and the gateway's word that the machine the
 reply came from was verified. The receipt's time is held to this computer's clock, give or take five
@@ -268,8 +270,8 @@ in the clear:
 - **reply signed**: signed by the attested key, but NanoGPT rebuilds this model's replies, so the
   text can't be compared;
 - **⚠ reply not verified**: no record of the reply could be read (Chutes, which answers some models,
-  keeps none), so nothing shows it came from the attested enclave. A model attested through the
-  gateway alone has its own enclave only as the gateway's word: a reply of it with no receipt that
+  keeps none), or NanoGPT changed it and whether that was only the price couldn't be told, so nothing
+  shows it came from the attested enclave. A model attested through the gateway alone has its own enclave only as the gateway's word: a reply of it with no receipt that
   holds is marked so too;
 - **⚠ reply check failed**: the reply doesn't match its record, or its receipt doesn't hold (another
   key, another reply, one served before this request was sent). The enclave is attested again before

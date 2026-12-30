@@ -21,6 +21,7 @@ import httpx
 
 from .. import netpolicy as netguard
 from ..netpolicy import check_key, check_url, shown
+from . import tee_price
 from .secure_http import (ACCEPT_ENCODING, MAX_BODY_BYTES, MAX_ERROR_BYTES, USER_AGENT, ProviderError, encoded,
                           loads, local_http_options, too_much, without_fingerprints)
 
@@ -98,6 +99,10 @@ class TurnResult:
     # when the request went (time.time(), just before it was sent): a TEE reply's receipt must have been
     # served after it, or it was another request's handed back (tee.check_reply; SealedLore's 1a61096)
     sent_at: float | None = None
+    # whether nano-gpt said it changed the reply after the gateway signed it, and the bytes that came, for the
+    # price it takes out of one to be put back in (tee_price.py): kept until the reply is checked, in no log
+    tee_altered: bool = False
+    carried: tee_price.Carried | None = field(default=None, repr=False, compare=False)
 
 
 # The fields of a chat completions message. A message in the conversation may carry more for
@@ -237,7 +242,8 @@ class LLMClient:
         """The stream as the SDK would read it (its chunks, an error chunk raised as its APIError),
         but by this client: so that, with `exact`, every byte it carries is hashed, the "[DONE]" and
         anything after it too, the hash the signed record names being of the exact bytes the stream
-        carried (SealedLore's openai_compat._lines, Nov 2026); and so that an answer with not one SSE
+        carried (SealedLore's openai_compat._lines, Nov 2026), and kept, for the price nano-gpt takes out of a
+        TEE reply to be put back in (tee_price.py); and so that an answer with not one SSE
         data line in it is told for what it is. The SDK read that as a stream with nothing in it, so a
         web page answering 200 where the API was expected, or an empty body, ended Claude Code's turn
         with an empty reply and no reason (SealedLore's e947938, as DA Vibe Manager's d6f1ca8). A body
@@ -247,13 +253,15 @@ class LLMClient:
         connection is dropped, so the provider stops generating."""
         from openai import APIError
         from openai.types.chat import ChatCompletionChunk
-        digest = hashlib.sha256()
+        digest = tee_price.Carried() if exact else hashlib.sha256()
         acc.result.sent_at = time.time()
         async with self._client.chat.completions.with_streaming_response.create(**kwargs) as response:
             if exact:
                 headers = response.headers
                 acc.result.receipt_id = headers.get("x-receipt-id") or headers.get("x-tee-signature-id")
                 acc.result.tee_route = headers.get("x-tee-verification-route")
+                altered = headers.get("x-nanogpt-tee-response") or ""
+                acc.result.tee_altered = altered.strip().lower() == "sanitized"
             yield "open", None                 # the provider took it, and its reply has begun
             done = seen = False
             async for line in read_lines(response.iter_bytes(), digest, response.http_request.url):
@@ -286,6 +294,7 @@ class LLMClient:
                 raise _cut_off(response)
         if exact:
             acc.result.body_hash = "sha256:" + digest.hexdigest()
+            acc.result.carried = digest
 
     async def complete(self, model: str, messages: list[dict], params: dict | None = None, *,
                        exact: bool = False) -> str:

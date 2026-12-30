@@ -604,10 +604,16 @@ class AttestedTee:
         its receipt was read under the attested keys and held, and, with `name_upstream`, who ran its model
         (a lookup on api.redpill.ai, the user's choice: llm/tee.py served_by), which never changes the
         mark. Its receipt must have been served after its request went (`sent_at`, the client's): one served
-        before is another request's, handed back. Raises when it can't be checked ("unchecked")."""
+        before is another request's, handed back. The price nano-gpt takes out of a reply is put back in the
+        bytes that came (`carried`: llm/tee_price.py), which are the check's alone and go with it. Raises when
+        it can't be checked ("unchecked")."""
+        carried = getattr(reply, "carried", None)
+        if carried is not None:
+            reply.carried = None
         return self.client.check(getattr(reply, "id", None), receipt_id=getattr(reply, "receipt_id", None),
                                  body_hash=getattr(reply, "body_hash", None), route=getattr(reply, "tee_route", None),
-                                 sent_at=getattr(reply, "sent_at", None), name_upstream=name_upstream)
+                                 sent_at=getattr(reply, "sent_at", None), altered=getattr(reply, "tee_altered", False),
+                                 carried=carried, name_upstream=name_upstream)
 
     def close(self) -> None:
         self.client.close()
