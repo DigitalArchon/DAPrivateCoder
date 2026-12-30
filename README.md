@@ -156,16 +156,18 @@ Chosen in the window (**Settings**, Private), or in `~/.config/daprivatecoder/co
 
 | Role | Model | Input | Cached input | Output |
 |---|---|---|---|---|
-| Default, `/model sonnet` | `private/glm-5-3` | $1.47 | $0.27 | $4.62 |
+| Default, `/model sonnet` | `private/glm-5-3` | $1.89 | $0.47 | $6.04 |
 | `/model opus` | `private/kimi-k3-1-pro` | $4.20 | $0.42 | $21.00 |
-| `/model haiku`, background tasks, describing images | `private/deepseek-v4-1-flash` | $0.68 | $0.14 | $1.52 |
+| `/model haiku`, background tasks, describing images | `private/deepseek-v4-1-flash-1214` | $0.37 | $0.05 | $1.47 |
 
-Prices are per million tokens, in November 2026, with NanoGPT's 5% Private Mode markup; the window
+Prices are per million tokens, in December 2026, with NanoGPT's 5% Private Mode markup; the window
 shows today's. Kimi K3.1 Pro and DeepSeek V4.1 Flash see images, while GLM-5.3 has them described.
 Kimi K3.1 Pro took the place of Kimi K3 (`private/kimi-k3`), which NanoGPT stopped offering on
 November 11 2026. A settings file that names a model keeps it: if yours says `private/kimi-k3`, the
 window shows it as no longer listed, and a session refuses it before anything is sent, naming the
-models NanoGPT offers. Choose another under **Settings**.
+models NanoGPT offers. Choose another under **Settings**. The same goes for
+`private/deepseek-v4-1-flash`, whose place its December build, `private/deepseek-v4-1-flash-1214`, took
+in December 2026.
 
 Claude Code sends the whole conversation with every request; what repeats comes from the prompt
 cache, at the cached price. **Usage** in the window shows each request's tokens and cost. Ignore

@@ -285,7 +285,7 @@ async def test_the_private_profile_is_changed_from_the_window_and_never_made_unp
     assert config.load().profile("private").web_search == "best"
     status, said = await call(app, "POST", "/api/profile", {"profile": "private", "fields": {"fast_model": "z-ai/glm-5.3"}})
     assert status == 400 and "isn't a NanoGPT Private Mode model" in said["error"]
-    assert config.load().profile("private").fast_model == "private/deepseek-v4-1-flash"
+    assert config.load().profile("private").fast_model == "private/deepseek-v4-1-flash-1214"
     status, said = await call(app, "POST", "/api/profile", {"profile": "private", "fields": {"web_search": "kagi"}})
     assert status == 400 and "web_search must be one of" in said["error"]
     assert (await call(app, "POST", "/api/theme", {"theme": "light"}))[0] == 200

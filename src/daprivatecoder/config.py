@@ -198,9 +198,11 @@ class Config:
 DEFAULTS = Config(profiles={
     # Opus: Kimi K3.1 Pro, since NanoGPT retired private/kimi-k3 from Private Mode (Nov 11 2026). A settings file
     # keeps the model it names, never changed for another: one naming private/kimi-k3 is told it's no longer
-    # offered (the window's Models, `daprivatecoder check`, and a session's refusal: private_mode.ModelRetired)
-    "private": Profile("private", "private", "private/glm-5-3", "private/kimi-k3-1-pro", "private/deepseek-v4-1-flash",
-                       "private/deepseek-v4-1-flash", "medium", "zero-retention"),
+    # offered (the window's Models, `daprivatecoder check`, and a session's refusal: private_mode.ModelRetired).
+    # Haiku: DeepSeek V4.1 Flash by its December build, as Tinfoil answers private/deepseek-v4-1-flash as that one
+    # (live, Dec 30 2026), and NanoGPT refuses a reply under another name than the one it authorised
+    "private": Profile("private", "private", "private/glm-5-3", "private/kimi-k3-1-pro", "private/deepseek-v4-1-flash-1214",
+                       "private/deepseek-v4-1-flash-1214", "medium", "zero-retention"),
     "tee": Profile("tee", "tee", "TEE/glm-5.3", "TEE/kimi-k3", "TEE/glm-5.3-flash", "TEE/glm-5.3-flash", "low",
                    "zero-retention"),
     "standard": Profile("standard", "standard", "z-ai/glm-5.3", "moonshotai/kimi-k3", "z-ai/glm-5.3-flash",

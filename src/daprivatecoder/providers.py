@@ -98,7 +98,7 @@ PROVIDERS: dict[str, Provider] = {p.id: p for p in (
              key_hint="nano-gpt.com/api"),
     Provider("chutes", "Chutes", "Chutes", base_url=CHUTES_BASE_URL, kinds=("tee", "standard"),
              key_hint="chutes.ai, API keys", key_origins=CHUTES_KEY_ORIGINS,
-             defaults={"tee": ("zai-org/GLM-5.2-TEE", "moonshotai/Kimi-K3-TEE", "deepseek-ai/DeepSeek-V4-Flash-0731-TEE", ""),
+             defaults={"tee": ("zai-org/GLM-5.2-TEE", "moonshotai/Kimi-K3-TEE", "deepseek-ai/DeepSeek-V4.1-Flash-1214-TEE", ""),
                        "standard": ("zai-org/GLM-5.3", "deepseek-ai/DeepSeek-V4-Pro-0813",
                                     "deepseek-ai/DeepSeek-V4.1-Flash-1017", "")}),
     Provider("tinfoil", "Tinfoil", "Tinfoil", base_url=TINFOIL_BASE_URL, kinds=("private",),
