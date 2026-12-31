@@ -100,7 +100,7 @@ def _key_state(provider: str = "nanogpt", base_url: str = "") -> dict:
     out = {"provider": provider, "stored": False, "ending": "", "error": "", "in_the_clear": "", "clear_host": ""}
     if providers.get(provider).signs_in:
         # no key: a sign-in, `pays` what it pays with ("plan", "credits", or "" for none), and `program` whether
-        # Tinfoil's proxy is here (tinfoil_helper.py). Only the plan's lets a session start
+        # Tinfoil's proxy is here (tinfoil_helper.py). Only the plan's lets a session start, once the proxy runs too
         pays, program = tinfoil_helper.signed_in(), _helper_here()
         return {**out, "signs_in": True, "pays": pays, "program": program,
                 "stored": pays == tinfoil_helper.PLAN and program}
@@ -162,9 +162,12 @@ class Manager:
         self._models: dict[tuple, tuple[float, list[dict]]] = {}
         self._writing = threading.RLock()          # _writes: one change of a file at a time
         self._stops: set[asyncio.Event] = set()    # each check under way's Stop (stop_checks)
-        # a Tinfoil plan's sign-in under way (plan_sign_in): what ends its thread, and what ends the wait for it
-        self._plan_stop: threading.Event | None = None
-        self._plan_stopped: asyncio.Event | None = None
+        # Tinfoil's proxy, run for every session on a plan (tinfoil_helper.py), and what is being done to set it up
+        # (_proxy_step): what ends its thread, what ends the wait for it, and how far it is, for the window
+        self.proxy = tinfoil_helper.Runner()
+        self._step_stop: threading.Event | None = None
+        self._step_stopped: asyncio.Event | None = None
+        self._step = {"step": "", "got": 0, "page": ""}
         self.log = usagelog.UsageLog(config.state_dir() / "requests.log", "window")
 
     # ------------------------------------------------------------------ what there is
@@ -186,7 +189,10 @@ class Manager:
                 # the provider Setup was given (setup_provider): NanoGPT unless another was chosen there
                 "setup": data.get("setup") if data.get("setup") in providers.PROVIDERS else "nanogpt",
                 # whether a notification has said that a tray icon needs the AppIndicator library (tray.tell_of_library)
-                "told_tray_library": data.get("told_tray_library") is True}
+                "told_tray_library": data.get("told_tray_library") is True,
+                # whether Tinfoil's proxy runs while private sessions are on a plan: until the user stops it, and
+                # again once they start it (proxy_start, proxy_stop)
+                "tinfoil_proxy": data.get("tinfoil_proxy") is not False}
 
     def _save_prefs(self, prefs: dict) -> None:
         path = prefs_path()
@@ -255,13 +261,17 @@ class Manager:
         out["services"] = {name: providers.service_at(cfg.provider_url(p)) for name, p in cfg.profiles.items()
                            if name in SESSIONS} if cfg else {}
         out["tee_attestations"] = self.tee_attestations()
-        # whether a session of each kind can start: Claude Code, and the key its models need
+        out["proxy"] = proxy = self.proxy_state()
+        # whether a session of each kind can start: Claude Code, and the key its models need (on a Tinfoil plan, its
+        # sign-in, and Tinfoil's proxy running: a session waits for one that is starting)
         base = bool(cfg) and bool(out["claude"]["path"])
 
         def key_ok(name: str) -> bool:
             pk = out["provider_keys"].get(name)
             if pk is None:
                 return key["stored"]
+            if pk.get("signs_in"):
+                return pk["stored"] and proxy["run"] in (tinfoil_helper.STARTING, tinfoil_helper.RUNNING)
             return pk["stored"] or providers.get(pk["provider"]).key_optional
         out["ready"] = {name: base and key_ok(name) for name in SESSIONS}
         # Setup's provider and its key: NanoGPT's, or the one another provider's session runs on (setup_provider), so
@@ -414,21 +424,33 @@ class Manager:
     def clear_key(self, provider: str = "nanogpt", profile: str = "standard") -> None:
         creds.delete_key(*self._provider_of(provider, profile))
 
-    # ------------------------------------------------------------------ a Tinfoil plan's sign-in
+    # ------------------------------------------------------------------ Tinfoil's proxy
 
-    async def plan_sign_in(self) -> None:
-        """Sign in to a Tinfoil plan, in the user's browser, with Tinfoil's proxy, downloaded first if it isn't here
-        (tinfoil_helper.py). One at a time; plan_stop, or the call given up (the window closing), ends it at once: the
-        thread it leaves ends on its own."""
-        if self._plan_stop is not None:
-            raise UserError("A Tinfoil sign-in is under way already: finish it in your browser, or stop it.")
-        stop = self._plan_stop = threading.Event()
-        stopped = self._plan_stopped = asyncio.Event()
+    def proxy_state(self) -> dict:
+        """Tinfoil's proxy, for the window: whether it is `installed` (or the `problem` that keeps it from being: this
+        computer's processor), what its sign-in `pays` with, whether it runs (`run`, `url`, `why`: Runner.state) and at
+        its `usual` port, and what is being done to set it up: the `step`, how much of the download is here (`got` of
+        `size` bytes), and the address of the sign-in's `page`."""
+        problem, size, installed = "", 0, False
+        try:
+            size = tinfoil_helper.size()
+            installed = tinfoil_helper.found() is not None
+        except tinfoil_helper.HelperError as e:
+            problem = str(e)
+        now = self.proxy.state()
+        return {"version": tinfoil_helper.VERSION, "installed": installed, "problem": problem, "size": size,
+                "pays": tinfoil_helper.signed_in(), "usual": now["url"].endswith(f":{tinfoil_helper.PORTS[0]}"), **now, **self._step}
 
-        def work():
-            tinfoil_helper.install(stop)
-            return tinfoil_helper.login(stop)
-        task = asyncio.ensure_future(in_thread(work))
+    async def _proxy_step(self, name: str, work) -> None:
+        """Do `work` (blocking, on a thread; given the event that ends it) as the one step of the proxy's setting up
+        under way. proxy_cancel, or the call given up (the window closing), ends it at once: the thread it leaves ends
+        on its own."""
+        if self._step_stop is not None:
+            raise UserError("Tinfoil's proxy is being set up already: finish that first, or cancel it.")
+        stop = self._step_stop = threading.Event()
+        stopped = self._step_stopped = asyncio.Event()
+        self._step = {"step": name, "got": 0, "page": ""}
+        task = asyncio.ensure_future(in_thread(work, stop))
         waiting = asyncio.ensure_future(stopped.wait())
         try:
             await asyncio.wait({task, waiting}, return_when=asyncio.FIRST_COMPLETED)
@@ -442,20 +464,75 @@ class Manager:
             waiting.cancel()
             # read whenever it ends, so that nothing is said of it later
             task.add_done_callback(lambda t: t.cancelled() or t.exception())
-            self._plan_stop = self._plan_stopped = None
+            self._step_stop = self._step_stopped = None
+            self._step = {"step": "", "got": 0, "page": ""}
+        await in_thread(self.proxy_follow)
 
-    def plan_stop(self) -> None:
-        """Stop the sign-in under way (on the server's loop)."""
-        if self._plan_stop is not None:
-            self._plan_stop.set()
-            self._plan_stopped.set()
+    def _step_told(self, stop: threading.Event, **what) -> None:
+        """How far the step that `stop` ends is, told by its thread: nothing once it is over."""
+        if not stop.is_set():
+            self._step = {**self._step, **what}
 
-    @staticmethod
-    def plan_sign_out() -> None:
+    async def proxy_install(self) -> None:
+        """Download Tinfoil's proxy, the version this app was checked with, and keep it if it is exactly that."""
+        await self._proxy_step("install", lambda stop: tinfoil_helper.install(
+            stop, got_so_far=lambda got: self._step_told(stop, got=got)))
+
+    async def proxy_sign_in(self) -> None:
+        """Sign in to a Tinfoil plan, on Tinfoil's page in the user's browser, with its proxy."""
+        await self._proxy_step("sign-in", lambda stop: tinfoil_helper.login(
+            stop, page=lambda url: self._step_told(stop, page=url)))
+
+    def proxy_cancel(self) -> None:
+        """End the download or the sign-in under way (on the server's loop)."""
+        if self._step_stop is not None:
+            self._step_stop.set()
+            self._step_stopped.set()
+
+    def proxy_sign_out(self) -> None:
+        """Sign out, the proxy stopped first: without its sign-in it is of no use. Signed in again, it runs again."""
+        self.proxy.stop()
         try:
             tinfoil_helper.logout()
         except tinfoil_helper.HelperError as e:
+            self.proxy_follow()                     # still signed in: as it was
             raise UserError(str(e)) from None
+
+    @_writes
+    def _proxy_wanted(self, on: bool) -> None:
+        self._save_prefs({**self.prefs(), "tinfoil_proxy": on})
+
+    def proxy_start(self) -> None:
+        """Run the proxy, from now on whenever this app is open with private sessions on the plan."""
+        try:
+            if tinfoil_helper.found() is None:
+                raise UserError("Tinfoil's proxy isn't installed yet: install it first.")
+        except tinfoil_helper.HelperError as e:
+            raise UserError(str(e)) from None
+        if tinfoil_helper.signed_in() != tinfoil_helper.PLAN:
+            raise UserError("Sign in to your Tinfoil plan first.")
+        self._proxy_wanted(True)
+        self.proxy.start()
+
+    def proxy_stop(self) -> None:
+        """Stop the proxy, until the user starts it again: the sessions on the plan stop at their next request."""
+        try:
+            self._proxy_wanted(False)               # first: a proxy_follow under way looks at it again once it has started it
+        finally:
+            self.proxy.stop()
+
+    def proxy_follow(self) -> None:
+        """Run the proxy if a profile is on a Tinfoil plan, it is installed and signed in to the plan, and the user
+        hasn't stopped it: as the window opens, and after each change that may have made it so."""
+        try:
+            on_plan = any(providers.get(p.provider).signs_in for p in config.load().profiles.values())
+            if on_plan and self.prefs()["tinfoil_proxy"] and tinfoil_helper.signed_in() == tinfoil_helper.PLAN \
+                    and tinfoil_helper.found() is not None:
+                self.proxy.start()
+                if not self.prefs()["tinfoil_proxy"]:
+                    self.proxy.stop()               # stopped by the user meanwhile
+        except (ConfigError, tinfoil_helper.HelperError):
+            pass                                    # said where they are shown
 
     # ------------------------------------------------------------------ commands and the editor
 

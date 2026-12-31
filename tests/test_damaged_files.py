@@ -50,7 +50,8 @@ def test_window_preferences_not_as_written_are_read_as_far_as_they_are(text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
     prefs = m.prefs()
-    assert prefs == {"theme": "dark", "recent": [], "start": "private", "setup": "nanogpt", "told_tray_library": False}
+    assert prefs == {"theme": "dark", "recent": [], "start": "private", "setup": "nanogpt", "told_tray_library": False,
+                     "tinfoil_proxy": True}
     assert m.state()["theme"] == "dark"                            # the window's look at what is set up goes on
     m.set_theme("light")                                           # and a change writes the file as it should be
     assert json.loads(path.read_text()) == {**prefs, "theme": "light"}

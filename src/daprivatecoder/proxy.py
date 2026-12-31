@@ -780,7 +780,6 @@ class Proxy:
         self.service = providers_mod.service_at(self.provider_url)
         self._tinfoil_client, self._chutes_client = tinfoil, chutes
         self._plan_client = tinfoil_plan
-        self._helper = None                                  # Tinfoil's proxy, run for this session on a plan
         self._tinfoil_state = None                           # Tinfoil's attested router and listing, once needed
         self._chutes_state = None                            # Chutes' instances' attestations and nonces
         self._chutes_http: httpx.Client | None = None        # the blocking client Chutes' discovery goes by
@@ -842,9 +841,8 @@ class Proxy:
                 self._attested(att, service="tinfoil")
             if self.spec.signs_in:
                 from .llm.tinfoil_plan import plan_state
-                from .tinfoil_helper import Helper
-                self._helper = Helper()
-                self._tinfoil_state = plan_state(self._helper, attested)
+                from .tinfoil_helper import Shared
+                self._tinfoil_state = plan_state(Shared(), attested)
             else:
                 from .llm.tinfoil_direct import TinfoilState
                 self._tinfoil_state = TinfoilState(self.provider_url, on_attested=attested)
@@ -1068,8 +1066,6 @@ class Proxy:
                 await close()
         if self._chutes_http is not None:
             self._chutes_http.close()
-        if self._helper is not None:
-            await self._helper.close()
 
     async def capabilities(self, provider: str = "nanogpt") -> dict | None:
         """The provider's model list, loaded once: None when it lists none (another provider), {} when

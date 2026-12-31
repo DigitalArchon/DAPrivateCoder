@@ -276,6 +276,9 @@ label.tick input { margin: 0; }
 .check .what { font-weight: 600; font-size: 13px; }
 .check .detail { flex: 1 1 130px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
 .check .body .warnbox { margin-top: 2px; }
+.check .spinner { width: 10px; height: 10px; }
+/* the sign-in page's address, for a browser that didn't open */
+.check .address { flex: 1 1 100%; display: flex; flex-direction: column; gap: 2px; }
 .model-row { display: grid; grid-template-columns: 84px minmax(0, 420px); gap: 6px 10px; align-items: center; margin-bottom: 6px; }
 .model-row > label { font-size: 12.5px; color: var(--muted); }
 .model-row select { width: 100%; }
@@ -323,7 +326,7 @@ input[type=radio], input[type=checkbox] { accent-color: var(--private); width: 1
   .lower { flex: 1 1 0; min-height: 360px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 10px; }
   .section { display: flex; flex-direction: column; min-height: 0; }
   .panel-body, #usage .panel-body { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
-  .left > .start { flex: none; }
+  .left > .start, .left > .proxy { flex: none; }
   .left > .running { flex: 1 1 0; min-height: 150px; }
   .mid > .editor, .side > .verify { flex: 0 1 auto; min-height: 100px; }
   .mid > .usage { flex: 1 1 0; min-height: 140px; }

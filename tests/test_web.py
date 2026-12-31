@@ -244,7 +244,7 @@ const drawn = [];
 const page = { scrollTop: 0, className: "", querySelectorAll: () => [], replaceChildren: (...c) => drawn.push([page.className, c]) };
 const $ = () => page;
 const h = (tag, attrs, ...children) => ({ [attrs.class]: children.filter(Boolean) });
-const applyTheme = () => {}, renderTop = () => {}, renderBar = () => {};
+const applyTheme = () => {}, renderTop = () => {}, renderBar = () => {}, watchProxy = () => {}, proxySection = () => null;
 const [setupSection, startSection, sessionsSection, editorSection, modelsSection, verifySection,
   usageSection] = ["setup", "start", "sessions", "editor", "models", "verify", "usage"].map((n) => () => n);
 const document = { activeElement: null };
@@ -486,8 +486,8 @@ const test = ([list, loading]) => {
 def test_the_header_and_start_agree_on_whether_new_sessions_can_start():
     """Another kind ready made the header "Ready · new sessions are Private" beside a Start saying "Can't start yet";
     and with the settings file in error Start asked for an API key (until Nov 2026)."""
-    code = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "providerName", "onPlan", "unlisted", "renderTop",
-                  "notReady") + """
+    code = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "providerName", "onPlan", "proxyNeeds", "PROXY_NEEDS", "unlisted",
+                  "renderTop", "notReady") + """
 const S = { models: {}, modelsLoading: {}, modelsError: {} };
 const shown = { "#status": {}, "#status-text": {}, "#banner": { classList: { toggle: () => {} } } };
 const $ = (sel) => shown[sel];
@@ -500,11 +500,18 @@ const test = (st) => { renderTop(st); return [shown["#status-text"].textContent,
          "ready": {"private": False, "tee": False, "standard": False}, "start": "standard"}])
     assert private == ["Private sessions need an API key", "Can't start yet: add your NanoGPT API key in Setup."]
     assert standard == ["Ready · new sessions are Standard", ""]
-    [plan] = run(code, [{**ok, "config": {"profiles": {"private": {"provider": "tinfoil-plan"}}}, "start": "private",
-                         "provider_keys": {"private": {"signs_in": True}},
-                         "ready": {"private": False, "tee": False, "standard": True}}])
-    assert plan == ["Private sessions need you to sign in to Tinfoil",
-                    "Can't start yet: sign in to your Tinfoil plan under Settings (Private)."]
+    # on a Tinfoil plan, what its proxy still needs, one step at a time
+    plan = {**ok, "config": {"profiles": {"private": {"provider": "tinfoil-plan"}}}, "start": "private",
+            "provider_keys": {"private": {"signs_in": True}}, "ready": {"private": False, "tee": False, "standard": True}}
+    on_plan = {"installed": True, "pays": "plan"}
+    assert run(code, [{**plan, "proxy": proxy} for proxy in (
+        {"installed": False, "problem": "", "pays": "plan"}, {"installed": True, "pays": "", "run": "stopped"},
+        {"installed": True, "pays": "credits", "run": "running"}, {**on_plan, "run": "stopped"}, {**on_plan, "run": "failed"})]) == [
+        ["Tinfoil's proxy isn't installed", "Can't start yet: install Tinfoil's proxy."],
+        ["Needs you to sign in to Tinfoil", "Can't start yet: sign in to your Tinfoil plan."],
+        ["Tinfoil's proxy is on API credits", "Can't start yet: sign in to Tinfoil again and choose your plan, not API credits."],
+        ["Tinfoil's proxy is stopped", "Can't start yet: start Tinfoil's proxy."],
+        ["Tinfoil's proxy isn't running", "Can't start yet: Tinfoil's proxy isn't running."]]
     assert broken == ["The settings file has an error",
                       "Can't start yet: the settings file has an error, shown at the top of the window."]
 
@@ -885,3 +892,71 @@ const test = () => [["TEE/a", "TEE/b", "TEE/c", "TEE/d", "TEE/mine"], ["TEE/a"],
     assert old == [["TEE/mine", False, True], ["TEE/a", False, False], ["TEE/b", False, False], ["TEE/c", False, False]]
     assert other == [["TEE/mine", True, True], ["TEE/a", False, False]]
     assert none == [["TEE/mine", True, True]]
+
+
+# ---------------------------------------------------------------------- Tinfoil's proxy
+
+PROXY = script("PROVIDERS", "onPlan", "proxyNeeds", "check", "needsSetup", "setupHasProxy", "panel", "proxyRows", "proxySection", "askProxy", "once") + TREE + """
+const S = { busy: {}, setupOwn: "", proxyDoing: "", proxyCancelled: false }, asked = [], said = [];
+const about = () => null, aboutProxy = () => null, render = () => {}, refresh = async () => {}, setTimeout = () => {};
+const guarded = async (fn) => { try { return await fn(); } catch (e) { said.push(e.message); } };
+const toast = (words) => said.push(words);
+let api = async (method, path, body) => { asked.push([method, path, body.do]); };
+const plan = { config: { profiles: { private: { provider: "tinfoil-plan" } } }, claude: { path: "/c" }, setup: "tinfoil-plan", setup_ready: true, sessions: [] };
+const base = { version: "0.4.1", size: 32641184, got: 0, step: "", page: "", problem: "", url: "", why: "", usual: false, installed: true, pays: "plan", run: "stopped" };
+const row = (r) => [text(all(r, "div").find((d) => d.attrs.class === "what")).trim(), text(all(r, "div").find((d) => d.attrs.class === "detail")),
+  all(r, "button").map((b) => text(b) + (b.attrs.disabled ? " (off)" : "") + (b.attrs.class.includes("primary") ? "*" : ""))];
+"""
+
+
+def test_tinfoils_proxy_is_set_up_and_run_a_row_at_a_time():
+    """What is still to do has its button, and only the next step's can be pressed (its button filled: *)."""
+    shown = node(PROXY + """
+const test = () => [{ installed: false, pays: "" }, { step: "install", got: 12400000, installed: false, pays: "" }, { pays: "" },
+  { step: "sign-in", pays: "", page: "https://dash.tinfoil.sh/x" }, {}, { run: "starting" }, { run: "running", url: "http://127.0.0.1:3301", usual: true },
+  { run: "failed", why: "Tinfoil couldn't be reached (network is unreachable)" }, { pays: "credits" },
+  { installed: false, pays: "", problem: "Tinfoil's proxy isn't available for this computer's processor (riscv64)" }]
+  .map((p) => proxyRows({ ...plan, proxy: { ...base, ...p } }).map(row));""")
+    new, installing, to_sign_in, signing_in, ready, starting, running, failed, credits, elsewhere = shown
+    assert [r[0] for r in new] == ["Not installed", "Not signed in", "Stopped"]
+    assert "from GitHub (33 MB)" in new[0][1] and [r[2] for r in new] == [["Install*"], ["Sign in (off)"], ["Start (off)"]]
+    assert installing[0] == ["Installing", "12 of 33 MB", ["Cancel"]] and installing[1][2] == ["Sign in (off)"]
+    assert to_sign_in[0] == ["Installed", "Version 0.4.1", []] and to_sign_in[1][2] == ["Sign in*"] and to_sign_in[2][2] == ["Start (off)"]
+    assert signing_in[1] == ["Signing in", "Finish on Tinfoil's page in your browser: choose your Pro or Ultra plan.", ["Cancel"]]
+    assert ready[1:] == [["Signed in", "On your Tinfoil plan", ["Sign out"]], ["Stopped", "Private sessions need it running.", ["Start*"]]]
+    assert starting[2] == ["Starting", "Checking Tinfoil's enclave", ["Stop"]]
+    assert running[2] == ["Running", "127.0.0.1:3301", ["Stop"]]
+    assert failed[2] == ["Not running", "Tinfoil couldn't be reached (network is unreachable). Trying again by itself.", ["Try now", "Stop"]]
+    assert credits[1][0] == "Signed in with API credits" and credits[1][2] == ["Sign out"] and credits[2][2] == ["Start (off)"]
+    assert elsewhere[0][2] == [] and "riscv64" in elsewhere[0][1]
+    assert node(PROXY + "const test = () => proxyRows({ ...plan, proxy: { ...base, step: 'sign-in', pays: '' } }, true).map((r) => row(r)[0]);") == [
+        "Tinfoil proxy: installed", "Tinfoil: signing in", "Tinfoil proxy: stopped"]
+
+
+def test_stopping_it_takes_a_second_click_while_sessions_run_on_it_and_a_cancel_is_no_error():
+    first, second, idle, cancelled = node(PROXY + """
+const press = (st, label) => { const b = all(proxyRows(st), "button").find((x) => text(x) === label); return b; };
+const test = async () => {
+  const running = { ...plan, proxy: { ...base, run: "running", url: "http://127.0.0.1:3301" } };
+  const on = { ...running, sessions: [{ provider: "tinfoil-plan" }, { provider: "nanogpt" }, { provider: "tinfoil-plan" }] };
+  const b = press(on, "Stop");
+  b.attrs.onclick(); const first = [asked.length, b.textContent];
+  await b.attrs.onclick(); const second = asked.splice(0); said.length = 0;
+  await press(running, "Stop").attrs.onclick(); const idle = [asked.splice(0), said.splice(0)];
+  api = async () => { S.proxyCancelled = true; throw new Error("Stopped, as you asked."); };
+  await askProxy("sign-in"); const quiet = said.splice(0);
+  api = async () => { throw new Error("No network."); };
+  await askProxy("sign-in");
+  return [first, second, idle, [quiet, said, S.proxyDoing]];
+};""")
+    assert first == [0, "Click again: stops 2 sessions"]
+    assert second == [["POST", "/api/tinfoil-proxy", "stop"]]
+    assert idle == [[["POST", "/api/tinfoil-proxy", "stop"]], ["Tinfoil's proxy is stopped."]]
+    assert cancelled == [[], ["No network."], ""]
+
+
+def test_its_panel_is_there_where_it_is_used_and_in_setup_at_the_first_start():
+    assert node(PROXY + """
+const other = { ...plan, config: { profiles: { private: { provider: "nanogpt" } } }, setup: "nanogpt" };
+const test = () => [[plan, {}], [{ ...plan, setup_ready: false }, {}], [other, {}], [other, { run: "running", url: "http://127.0.0.1:3301" }]]
+  .map(([st, p]) => Boolean(proxySection({ ...st, proxy: { ...base, ...p } })));""") == [True, False, False, True]

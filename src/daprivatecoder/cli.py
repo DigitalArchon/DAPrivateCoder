@@ -228,7 +228,9 @@ def _editor(args) -> int:
 # ---------------------------------------------------------------------- a Tinfoil plan
 
 def _plan(args) -> int:
-    """A Tinfoil Pro or Ultra plan's sign-in, which Tinfoil's own proxy holds (tinfoil_helper.py)."""
+    """A Tinfoil Pro or Ultra plan's sign-in, which Tinfoil's own proxy holds (tinfoil_helper.py), and whether the
+    window runs that proxy now."""
+    from . import gate
     from . import tinfoil_helper as helper
     try:
         if args.action == "sign-in":
@@ -245,6 +247,11 @@ def _plan(args) -> int:
     print({helper.PLAN: "Signed in to your Tinfoil plan.", helper.CREDITS: "Signed in, but it pays with API credits, not "
            "your plan, so DA Private Coder doesn't use it: sign out, then in again, and choose your plan."}
           .get(pays, "Not signed in to a Tinfoil plan."))
+    now = helper.shared() if gate.window_open() else {"run": helper.OFF, "port": 0, "why": ""}
+    print({helper.RUNNING: f"Tinfoil's proxy is running on http://127.0.0.1:{now['port']}.",
+           helper.STARTING: "Tinfoil's proxy is starting.",
+           helper.FAILED: f"Tinfoil's proxy isn't running: {now['why'] or 'it ended'}. DA Private Coder keeps trying to start it."}
+          .get(now["run"], "Tinfoil's proxy is stopped: start it in DA Private Coder's window (Tinfoil proxy)."))
     return 0 if pays == helper.PLAN or args.action != "sign-in" else 1
 
 

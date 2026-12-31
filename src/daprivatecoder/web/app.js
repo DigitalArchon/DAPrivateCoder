@@ -45,7 +45,7 @@ const $ = (sel) => document.querySelector(sel);
 const S = { state: null, folder: "", tab: "", models: {}, modelsError: {}, hosts: {}, routeHost: {}, routeFp8: {},
   customUrl: "", setupOwn: "", replacing: "", checking: "", stopping: false, drafts: {}, busy: {}, asked: 0, shown: 0,
   setupFirst: null, modelsAsked: 0, modelsLoading: {}, clearAsked: "",
-  planStopping: false };
+  proxyDoing: "", proxyCancelled: false };
 // what the editor's switch runs when it runs each folder as chosen (editor.PER_FOLDER)
 const PER_FOLDER = ":folders";
 
@@ -71,16 +71,17 @@ function h(tag, attrs = {}, ...children) {
 // this is for a server that doesn't answer at all, whose Open buttons stayed disabled for good until Nov 2026. A check
 // has a limit of its own there (3.5 minutes) and a Stop; the folder chooser waits on the user.
 const ANSWER_MS = 60000;
-function answerMs(path) {
+function answerMs(path, method = "POST") {
   if (path.startsWith("/api/choose-folder")) return 0;
   if (path.startsWith("/api/check")) return 240000;
-  if (path.startsWith("/api/tinfoil-plan")) return 660000;      // a download, then the browser (tinfoil_helper.py)
+  // a download, or the user's part in their browser (tinfoil_helper.py), each with a Cancel; the look at it is quick
+  if (path.startsWith("/api/tinfoil-proxy") && method === "POST") return 340000;
   if (path.startsWith("/api/models") || path.startsWith("/api/hosts")) return 90000;
   return ANSWER_MS;
 }
 
 async function api(method, path, body) {
-  const ms = answerMs(path);
+  const ms = answerMs(path, method);
   const ctl = ms ? new AbortController() : null;
   const timer = ctl ? setTimeout(() => ctl.abort(), ms) : null;
   const late = () => new Error(`DA Private Coder didn't answer in ${ms / 1000} seconds. Try again.`);
@@ -241,6 +242,24 @@ const chipOf = (kind) => { const k = kindOn(S.state, kind); return h("span", { c
 // whether private sessions run on a Tinfoil plan, signed in to, with no key (providers.py signs_in)
 const onPlan = (st) => Boolean(((PROVIDERS[((((st || {}).config || {}).profiles || {}).private || {}).provider]) || {}).signsIn);
 
+// what a session on a Tinfoil plan still needs of Tinfoil's proxy (manager.py proxy_state), the first of them: "" for
+// nothing (a session waits for a proxy that is starting)
+function proxyNeeds(st) {
+  const p = st.proxy || {};
+  if (!p.installed) return p.problem ? "another computer" : "install";
+  if (p.pays !== "plan") return p.pays === "credits" ? "another sign-in" : "sign-in";
+  return ["starting", "running"].includes(p.run) ? "" : p.run === "failed" ? "trying" : "start";
+}
+// each, as the top bar and Start say it
+const PROXY_NEEDS = {
+  "another computer": ["Tinfoil's proxy isn't available here", "Tinfoil's proxy isn't available for this computer's processor."],
+  install: ["Tinfoil's proxy isn't installed", "install Tinfoil's proxy."],
+  "sign-in": ["Needs you to sign in to Tinfoil", "sign in to your Tinfoil plan."],
+  "another sign-in": ["Tinfoil's proxy is on API credits", "sign in to Tinfoil again and choose your plan, not API credits."],
+  start: ["Tinfoil's proxy is stopped", "start Tinfoil's proxy."],
+  trying: ["Tinfoil's proxy isn't running", "Tinfoil's proxy isn't running."],
+};
+
 // a provider of your own by its address, without the user name and password one may have in it
 function providerName(st, profile) {
   const p = st.config && st.config.profiles[profile];
@@ -252,7 +271,7 @@ function providerName(st, profile) {
 // what a session of `kind` is, in a sentence; and for one that isn't private, what it gives away
 function leadOf(st, kind) {
   if (kind === "private" && onPlan(st)) return "Requests are encrypted on this computer so that only Tinfoil's verified "
-    + "router enclave can read them (preliminary). Tinfoil's own proxy, run on this computer for each session, adds your "
+    + "router enclave can read them (preliminary). Tinfoil's own proxy, which this window runs on your computer, adds your "
     + "plan's sign-in and passes them on: it can't read them. The enclave is verified with Tinfoil's V3 attestation, "
     + "checked on this computer, and requests are sealed post-quantum (ML-KEM-768 with X25519) where it offers that, as "
     + "it does now. Tinfoil sees your account, the model, timing and sizes, never the text.";
@@ -339,9 +358,7 @@ function notReady(st, kind) {
   // the file's error is the reason, said at the top: an API key was asked for (until Nov 2026)
   if (st.config_error) return "Can't start yet: the settings file has an error, shown at the top of the window.";
   if (!st.claude.path) return "Can't start yet: Claude Code wasn't found. See Setup.";
-  if (((st.provider_keys || {})[kind] || {}).signs_in) {
-    return `Can't start yet: sign in to your Tinfoil plan under Settings (${KINDS[kind].label}).`;
-  }
+  if (((st.provider_keys || {})[kind] || {}).signs_in) return `Can't start yet: ${(PROXY_NEEDS[proxyNeeds(st)] || [])[1] || "look again in a moment."}`;
   if ((st.provider_keys || {})[kind]) {
     return `Can't start yet: add your ${providerName(st, kind)} API key under Settings (${KINDS[kind].label}).`;
   }
@@ -370,10 +387,11 @@ function renderTop(st) {
   let text = "Ready", cls = "ok";
   if (st.config_error) { text = "The settings file has an error"; cls = "bad"; }
   else if (!st.claude.path) { text = "Needs Claude Code"; cls = "wait"; }
-  else if (!SESSIONS.some((k) => st.ready[k])) { text = onPlan(st) ? "Needs a sign-in or an API key" : "Needs an API key"; cls = "wait"; }
+  else if (!st.ready[st.start] && st.start === "private" && onPlan(st)) { text = (PROXY_NEEDS[proxyNeeds(st)] || ["Starting…"])[0]; cls = "wait"; }
+  else if (!SESSIONS.some((k) => st.ready[k])) { text = "Needs an API key"; cls = "wait"; }
   // another kind ready made it "Ready · new sessions are Private" beside a Start that couldn't start (until Nov 2026)
   else if (!st.ready[st.start]) {
-    text = `${KINDS[st.start].label} sessions need ${st.start === "private" && onPlan(st) ? "you to sign in to Tinfoil" : "an API key"}`; cls = "wait";
+    text = `${KINDS[st.start].label} sessions need an API key`; cls = "wait";
   }
   else if (unlisted(st, st.start).length) {
     text = `${KINDS[st.start].label} models not listed by ${providerName(st, st.start)}`; cls = "wait";
@@ -538,47 +556,115 @@ function keyControls(slot, state, provider, label, said, profile) {
   return { stored: true, controls: [replace, remove], extra: replacing };
 }
 
-// a Tinfoil plan's sign-in (`pk`: manager.py _key_state's, with signs_in), as keyControls gives a key's: Tinfoil's own
-// proxy signs in, in the browser, downloaded first where it isn't here (tinfoil_helper.py). Stop ends it at once
-function planControls(pk) {
-  if (S.busy.plan) {
-    return { stored: false, controls: [h("span", { class: "spinner" }),
-      h("span", { class: "small muted" }, pk.program ? "Finish in your browser, and choose your Pro or Ultra plan there."
-        : "Downloading Tinfoil's proxy, then your browser opens: choose your Pro or Ultra plan there."),
-      h("button", { class: "small", disabled: S.planStopping, onclick: () => {
-        S.planStopping = true; render();
-        guarded(() => api("POST", "/api/tinfoil-plan", { do: "stop" }));
-      } }, S.planStopping ? "Stopping…" : "Stop")], extra: null };
-  }
-  const signIn = () => once("plan", () => guarded(async () => {
+// ------------------------------------------------------------------ Tinfoil's proxy
+
+// one thing asked of it (server.py tinfoil_proxy: install, sign-in, sign-out, start, stop), and what to say once it is
+// done. Afterwards the page looks again: a look made meanwhile is newer than the answer to what was asked before it
+function askProxy(what, said) {
+  return once("proxy", () => guarded(async () => {
+    S.proxyDoing = what; S.proxyCancelled = false; render();
     try {
-      const n = ++S.asked;
-      take(n, await api("POST", "/api/tinfoil-plan", { do: "sign-in" }));
-      const now = (S.state.provider_keys || {}).private || {};
-      if (now.stored) toast("Signed in to your Tinfoil plan.", "ok", 4000);
+      await api("POST", "/api/tinfoil-proxy", { do: what });
+      if (said) toast(said, "ok", 4000);
     } catch (e) {
-      if (!S.planStopping) throw e;
-      toast("The sign-in was stopped.", "info", 4000);            // asked for: not a failure
-    } finally { S.planStopping = false; }
+      if (!S.proxyCancelled) throw e;                       // asked for: not a failure
+    } finally { S.proxyDoing = ""; S.proxyCancelled = false; await refresh(); }
   }));
-  // a second click, as a key's Remove: the sign-in is Tinfoil's proxy's, and one the user runs loses it too
-  const signOut = h("button", { class: "small ghost", disabled: Boolean(S.busy.planOut),
-    title: "A Tinfoil proxy of your own on this computer is signed out too: they share one sign-in", onclick: () => {
-      if (signOut.dataset.sure) once("planOut", () => act("POST", "/api/tinfoil-plan", { do: "sign-out" }, "Signed out of Tinfoil."));
-      else {
-        signOut.dataset.sure = "1"; signOut.textContent = "Click again to sign out";
-        setTimeout(() => { delete signOut.dataset.sure; signOut.textContent = "Sign out"; }, 4000);
-      }
-    } }, "Sign out");
-  if (pk.pays === "credits") return { stored: false, controls: [signOut], extra: h("div", { class: "warnbox" },
-    "Tinfoil's proxy is signed in with API credits, not your plan, so sessions don't use it. Sign out, then sign in again "
-    + "and choose your Pro or Ultra plan. To pay with API credits, choose Tinfoil as the provider and paste its key.") };
-  if (pk.stored) return { stored: true, controls: [signOut], extra: null };
-  return { stored: false, controls: [h("button", { class: "small primary", onclick: signIn },
-    pk.pays === "plan" ? "Download Tinfoil's proxy" : "Sign in with Tinfoil")],
-    extra: pk.program ? null : h("div", { class: "small muted" }, pk.pays === "plan" ? "You're signed in already. " : "",
-      "This downloads Tinfoil's own proxy program from GitHub first (about 33 MB), and keeps it only if it is exactly the "
-      + "version DA Private Coder was checked with.") };
+}
+
+// Setting it up and running it, a row each: installed, signed in, running; what is still to do has its button, the next
+// one filled. Tinfoil's own program (tinfoil_helper.py): downloaded only when asked, never part of this app. `named`:
+// each row says whose it is, among Setup's others
+function proxyRows(st, named = false) {
+  const p = st.proxy || {}, needs = proxyNeeds(st);
+  const doing = p.step || S.proxyDoing;
+  const button = (label, what, said, more = {}) => h("button", { class: "small", disabled: Boolean(doing), onclick: () => askProxy(what, said), ...more }, label);
+  const next = (is) => ({ class: `small${needs === is ? " primary" : ""}`, disabled: Boolean(doing) || needs !== is });
+  const row = (done, of, words, detail, ...actions) => check(done, [done === null ? h("span", { class: "spinner" }) : null, done === null ? " " : "",
+    named ? `${of}: ${words[0].toLowerCase()}${words.slice(1)}` : words], detail, ...actions);
+  const cancel = h("button", { class: "small", disabled: S.proxyCancelled, onclick: () => {
+    S.proxyCancelled = true; render();
+    guarded(() => api("POST", "/api/tinfoil-proxy", { do: "cancel" }));
+  } }, "Cancel");
+  // a second click, as Quit's: `why` it takes one
+  const twice = (label, sure, what, said, more = {}) => {
+    const el = button(label, what, said, { ...more, onclick: () => {
+      if (el.dataset.sure) return askProxy(what, said);
+      el.dataset.sure = "1"; el.textContent = sure;
+      setTimeout(() => { delete el.dataset.sure; el.textContent = label; }, 4000);
+    } });
+    return el;
+  };
+  const mb = (n) => Math.round((n || 0) / 1e6);
+  const installed = p.installed ? row(true, "Tinfoil proxy", "Installed", `Version ${p.version}`)
+    : p.problem ? row(false, "Tinfoil proxy", "Not installed", p.problem)
+      : doing === "install" ? row(null, "Tinfoil proxy", "Installing", `${mb(p.got)} of ${mb(p.size)} MB`, cancel)
+        : row(false, "Tinfoil proxy", "Not installed", `Tinfoil's own program, downloaded from GitHub (${mb(p.size)} MB). It is kept only if it is exactly the `
+          + "file DA Private Coder was checked with.", button("Install", "install", "Tinfoil's proxy is installed.", next("install")));
+
+  const signOut = twice("Sign out", "Click again to sign out", "sign-out", "Signed out of Tinfoil.", {
+    title: "A Tinfoil proxy you run yourself is signed out too: they share one sign-in" });
+  const signedIn = p.pays === "plan" ? row(true, "Tinfoil", "Signed in", "On your Tinfoil plan", signOut)
+    : p.pays === "credits" ? row(false, "Tinfoil", "Signed in with API credits", "Sessions here use your plan, not credits. Sign out, then sign in again and "
+      + "choose your Pro or Ultra plan.", signOut)
+      : doing === "sign-in" ? row(null, "Tinfoil", "Signing in", "Finish on Tinfoil's page in your browser: choose your Pro or Ultra plan.", cancel)
+        : row(false, "Tinfoil", "Not signed in", "Opens Tinfoil's page in your browser: choose your Pro or Ultra plan there.",
+          button("Sign in", "sign-in", "", next("sign-in")));
+  if (doing === "sign-in" && p.page) {
+    signedIn.querySelector(".body").append(h("label", { class: "address small muted" }, "No page in your browser? Open this address there:",
+      h("input", { type: "text", class: "mono", readonly: true, value: p.page, "data-key": "proxy.page", onfocus: (e) => e.target.select() })));
+  }
+
+  // the sessions that stop with it
+  const n = (st.sessions || []).filter((s) => (PROVIDERS[s.provider] || {}).signsIn).length;
+  const stop = n ? twice("Stop", `Click again: stops ${n} session${n === 1 ? "" : "s"}`, "stop", "Tinfoil's proxy is stopped.")
+    : button("Stop", "stop", "Tinfoil's proxy is stopped.");
+  const at = (p.url || "").replace("http://", "");
+  // `why` while it runs: what the sessions read of it couldn't be written (tinfoil_helper.py _note)
+  const running = p.run === "running" ? row(true, "Tinfoil proxy", "Running", p.why ? h("span", { class: "bad-text" }, p.why)
+    : h("span", { class: "mono", title: p.usual ? null : "Another program on this computer has its usual port, 3301" }, at), stop)
+    : p.run === "starting" ? row(null, "Tinfoil proxy", "Starting", "Checking Tinfoil's enclave", stop)
+      : p.run === "failed" ? row(false, "Tinfoil proxy", "Not running", h("span", { class: "bad-text" }, `${p.why || "It ended"}. Trying again by itself.`),
+        button("Try now", "start"), stop)
+        : row(false, "Tinfoil proxy", "Stopped", "Private sessions need it running.", button("Start", "start", "", next("start")));
+  return [installed, signedIn, running];
+}
+
+// whether Setup shows them: the first start, with a Tinfoil plan chosen there
+const setupHasProxy = (st) => needsSetup(st) && !S.setupOwn && Boolean((PROVIDERS[st.setup] || {}).signsIn);
+
+// Its panel, under Start: where private sessions are on a Tinfoil plan, and wherever it runs or is being set up
+function proxySection(st) {
+  const p = st.proxy;
+  if (!p || setupHasProxy(st) || !(onPlan(st) || p.run !== "stopped" || p.step)) return null;
+  // installed: said in the heading, for a row less in a window that shows everything at once
+  const [installed, ...rows] = proxyRows(st);
+  return panel("proxy", ["Tinfoil proxy", p.installed ? h("span", { class: "said" }, p.version) : null, aboutProxy()], p.installed ? null : installed, ...rows);
+}
+const aboutProxy = () => about("Tinfoil proxy", "Tinfoil's own program. It signs you in to Tinfoil and pays for Private sessions with your Pro or Ultra "
+  + "plan. It can't read your requests: they are encrypted before it gets them.",
+  "It runs while DA Private Coder is open, and starts with it unless you stopped it. When it stops, the sessions on your plan stop at their next request.",
+  "Once your plan's allowance is used up, sessions stop and say when it resets: nothing is charged to API credits.",
+  "While it runs, other programs on this computer can use your plan too, through its address.");
+
+// While something of it is under way (a download, a sign-in, a start), its row is looked at again every moment, and the
+// whole page once that has changed: the page's own look comes every 20 s
+let proxyLook = null;
+function watchProxy() {
+  const p = (S.state && S.state.proxy) || {};
+  if (proxyLook || !(p.step || S.proxyDoing || ["starting", "failed"].includes(p.run))) return;
+  proxyLook = setTimeout(async () => {
+    let now = null;
+    try { now = document.hidden ? null : await api("GET", "/api/tinfoil-proxy"); } catch { /* the next look says */ }
+    proxyLook = null;
+    if (!now) return watchProxy();
+    const was = S.state.proxy;
+    const moved = now.run !== was.run || now.step !== was.step || now.pays !== was.pays || now.installed !== was.installed;
+    S.state.proxy = now;
+    // how far a download is never closes a list being chosen from
+    if (moved || (!editing() && JSON.stringify(now) !== JSON.stringify(was))) render(); else watchProxy();
+    if (moved) await guarded(refresh);
+  }, p.run === "failed" && !p.step && !S.proxyDoing ? 3000 : 700);
 }
 
 // The lists of models that couldn't be read are asked for again (by whatever shows them next: wantModels): a key was
@@ -606,7 +692,8 @@ function setupWhat(provider, kind) {
   if (provider === "tinfoil") return "Private sessions run on Tinfoil, every request end-to-end encrypted straight to "
     + "Tinfoil's verified router (preliminary). Usage is paid from your Tinfoil account.";
   if (provider === "tinfoil-plan") return "Private sessions run on Tinfoil, every request end-to-end encrypted to Tinfoil's "
-    + "verified router (preliminary), and use your Pro or Ultra plan's allowance, not API credits. You sign in; there is no key.";
+    + "verified router (preliminary), and use your Pro or Ultra plan's allowance, not API credits. There is no key: Tinfoil's own "
+    + "proxy signs you in.";
   // (Chutes serves Standard sessions too: Setup follows the standard profile there when Settings moved it)
   if (provider === "chutes" && kind !== "standard") return "TEE sessions run on Chutes' -TEE models, each request end-to-end encrypted to a verified "
     + "Chutes instance, with partial privacy (preliminary). Usage is paid from your Chutes account.";
@@ -671,17 +758,19 @@ function setupSection(st) {
   } else {
     const sk = st.setup_key || { stored: false };
     const own = Boolean(PROVIDERS[chosen].own);
-    const plan = Boolean(PROVIDERS[chosen].signsIn);
-    const keys = plan ? planControls(sk) : keyControls(`setup:${chosen}`, sk, chosen, keyName(chosen), "The key is stored in your keyring.");
-    keyRow = check(sk.stored || (own ? "optional" : false), plan ? "Tinfoil plan" : `${own ? "Your provider's" : providerSaid(chosen)} API key`,
-      plan && sk.stored ? "Signed in." : sk.stored ? `Stored in your keyring (ending ${sk.ending}).` : sk.error || setupWhat(chosen, st.setup_kind), ...keys.controls);
-    if (keys.extra) keyRow.querySelector(".body").append(keys.extra);
+    if (PROVIDERS[chosen].signsIn) rows.push(h("p", { class: "lead" }, setupWhat(chosen, st.setup_kind), " ", aboutProxy()), ...proxyRows(st, true));
+    else {
+      const keys = keyControls(`setup:${chosen}`, sk, chosen, keyName(chosen), "The key is stored in your keyring.");
+      const row = check(sk.stored || (own ? "optional" : false), `${own ? "Your provider's" : providerSaid(chosen)} API key`,
+        sk.stored ? `Stored in your keyring (ending ${sk.ending}).` : sk.error || setupWhat(chosen, st.setup_kind), ...keys.controls);
+      if (keys.extra) row.querySelector(".body").append(keys.extra);
+      rows.push(row);
+    }
     // NanoGPT's key, for web search alone here: optional, and said so
     const nano = keyControls("nanogpt", k, "nanogpt", "NanoGPT", "The key is stored in your keyring. Web search can be used.");
     const searchRow = check(nano.stored || "optional", "NanoGPT API key, for web search",
       nano.stored ? `Stored in your keyring (ending ${k.ending}).` : searchNeedsNanogpt(), ...nano.controls);
     if (nano.extra) searchRow.querySelector(".body").append(nano.extra);
-    rows.push(keyRow);
     keyRow = searchRow;
   }
   return panel("setup", "Setup", ...rows, keyRow, ...setupRest(st));
@@ -851,11 +940,9 @@ function providerCells(st, tab, p, save) {
   const pk = (st.provider_keys || {})[tab];
   const said = (text) => h("span", { class: "small muted" }, text);
   if (pk && pk.signs_in) {
-    const plan = planControls(pk);
-    key.push(h("div", { class: "row" }, plan.stored ? said("Signed in to your plan") : null, ...plan.controls,
-      about("Your Tinfoil plan", "Sessions use your Pro or Ultra plan's allowance. Once it is used up they stop and say when "
-        + "it resets: nothing is charged to API credits.", "While a session runs, other programs on this computer could use "
-        + "your plan through Tinfoil's proxy.")), plan.extra);
+    // set up and run in its own panel (proxySection), or in Setup at the first start
+    key.push(proxyNeeds(st) ? h("span", { class: "small warn-text" }, PROXY_NEEDS[proxyNeeds(st)][0])
+      : said("Your plan, through Tinfoil's proxy"));
   } else if (pk && !choosing) {
     const own = Boolean(PROVIDERS[p.provider] && PROVIDERS[p.provider].own);
     const keys = keyControls(`provider:${tab}:${p.provider}`, pk, p.provider, keyName(p.provider), "The key is stored in your keyring.", tab);
@@ -1451,13 +1538,13 @@ function usageSection(st) {
 
 // ------------------------------------------------------------------ the page
 
-// The panels and where they stand: Start and what runs now on the left; the settings beside them, over the editor's
+// The panels and where they stand: Start, Tinfoil's proxy where it is used, and what runs now on the left; the settings beside them, over the editor's
 // folders and usage, and the enclaves and Setup. Setup comes first, across the window, if it was still needed when the
 // window opened. In a narrow window they follow one another in this order (style.css)
 function layout(setupFirst, section) {
   const box = (name, ...inside) => h("div", { class: name }, ...inside);
   return [setupFirst ? section("setup") : null,
-    box("left", section("start"), section("sessions")),
+    box("left", section("start"), section("proxy"), section("sessions")),
     box("main", section("models"),
       box("lower", box("mid", section("editor"), section("usage")), box("side", section("verify"), setupFirst ? null : section("setup"))))]
     .filter(Boolean);
@@ -1473,7 +1560,7 @@ function render() {
   // where Setup goes is settled once, as the window opens: choosing a provider there whose key isn't stored yet
   // (Tinfoil, say) made it needed again and moved the whole section to the top, and back on choosing NanoGPT
   if (S.setupFirst === null) S.setupFirst = needsSetup(st);
-  const sections = { setup: setupSection, start: startSection, sessions: sessionsSection, editor: editorSection,
+  const sections = { setup: setupSection, start: startSection, proxy: proxySection, sessions: sessionsSection, editor: editorSection,
     models: modelsSection, verify: verifySection, usage: usageSection };
   const scroll = page.scrollTop, scrolled = scrollsAt(page), focused = fieldAt(page, document.activeElement);
   page.className = S.setupFirst ? "setup-first" : "";
@@ -1481,6 +1568,7 @@ function render() {
   page.scrollTop = scroll;
   scrollsBack(page, scrolled);
   fieldBack(page, focused);
+  watchProxy();
 }
 
 // where each panel is scrolled to, by its name: the page is drawn anew at every look, and a list of requests being read

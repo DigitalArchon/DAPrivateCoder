@@ -1,5 +1,6 @@
 """Tinfoil's models on a Pro or Ultra plan: Tinfoil direct (llm/tinfoil_direct.py), its requests carried by Tinfoil's
-own proxy on this computer, which adds the plan's sign-in (../tinfoil_helper.py).
+own proxy on this computer, which DA Private Coder's window runs and which adds the plan's sign-in
+(../tinfoil_helper.py).
 
 What the model is sent is sealed here, as on the direct path, and the proxy never reads it:
 
@@ -28,7 +29,7 @@ from typing import Any, AsyncIterator, Callable
 import httpx
 
 from .. import tinfoil_helper
-from ..tinfoil_helper import CREDITS, PLAN, Helper, HelperError
+from ..tinfoil_helper import CREDITS, PLAN, HelperError, ProxyOff, Running, Shared
 from . import tinfoil_direct
 from .private_mode import Enclave, PrivateModeError, Verified, sealing_transport
 from .privacy import TINFOIL_BASE_URL
@@ -39,7 +40,7 @@ from .tinfoil_direct import TinfoilDirectClient, TinfoilState
 PLACEHOLDER = "tinfoil"
 ROUTER = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.tinfoil\.sh")
 SIGN_IN_SECONDS = 5
-WHERE = "in DA Private Coder's window (Settings, Private)"
+WHERE = "in DA Private Coder's window (Tinfoil proxy)"
 NOT_SIGNED_IN = f"You aren't signed in to your Tinfoil plan, so nothing was sent. Sign in {WHERE}."
 PAYS_CREDITS = ("Tinfoil's proxy is signed in with API credits, not your Pro or Ultra plan, so nothing was sent or "
                 f"charged. Sign out {WHERE}, then sign in again and choose your plan.")
@@ -109,14 +110,14 @@ def verify_through(url: str, cache_secret: str = "", *, verify: Callable[..., Ve
 
 
 class PlanEnclave(Enclave):
-    """The router the session's proxy uses, attested through it. Before each request: the sign-in is the plan's, and
+    """The router the window's proxy uses, attested through it. Before each request: the sign-in is the plan's, and
     the proxy is running."""
 
-    def __init__(self, helper: Helper, *, verify: Callable[[str, str], Verified] = verify_through,
+    def __init__(self, helper: Shared, *, verify: Callable[[str, str], Verified] = verify_through,
                  signed_in: Callable[[], str] = tinfoil_helper.signed_in, on_attested=None) -> None:
         super().__init__(TINFOIL_BASE_URL, verifier=lambda _relay, secret: verify(self.url, secret), on_attested=on_attested)
         self.helper = helper
-        self.url = ""
+        self._running: Running | None = None
         self._signed_in = signed_in
 
     async def current(self, fresh: bool = False) -> Verified:
@@ -127,16 +128,22 @@ class PlanEnclave(Enclave):
         if pays != PLAN:
             raise refused(PAYS_CREDITS if pays == CREDITS else NOT_SIGNED_IN)
         try:
-            url = await self.helper.url()
+            at = await self.helper.at()
+        except ProxyOff as e:
+            raise refused(f"{e} Nothing was sent.") from e
         except HelperError as e:
             raise PrivateModeError(f"{e} Nothing was sent.") from e
-        if url != self.url:
-            self.url = url
+        if at != self._running:
+            self._running = at
             self.invalidate()                   # another run of the proxy: maybe another router
         return await super().current(fresh)
 
+    @property
+    def url(self) -> str:
+        return self._running.url if self._running else ""
 
-def plan_state(helper: Helper, on_attested=None, base_url: str = TINFOIL_BASE_URL) -> TinfoilState:
+
+def plan_state(helper: Shared, on_attested=None, base_url: str = TINFOIL_BASE_URL) -> TinfoilState:
     """What a session's requests on the plan share: the router attested through the proxy, and Tinfoil's keyless list."""
     return TinfoilState(base_url, enclave=PlanEnclave(helper, on_attested=on_attested))
 
@@ -172,7 +179,7 @@ def in_words(error: PrivateModeError) -> PrivateModeError:
 
 
 class TinfoilPlanClient(TinfoilDirectClient):
-    """TinfoilDirectClient, each sealed request sent to the session's proxy with the placeholder for a key."""
+    """TinfoilDirectClient, each sealed request sent to the window's proxy with the placeholder for a key."""
 
     def __init__(self, state: TinfoilState, base_url: str = TINFOIL_BASE_URL, *, transport_factory=_SealedToHelper):
         super().__init__(base_url, PLACEHOLDER, state, transport_factory=transport_factory)

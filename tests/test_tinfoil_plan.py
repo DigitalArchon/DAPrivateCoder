@@ -1,5 +1,5 @@
-"""A Tinfoil Pro or Ultra plan as a provider: Tinfoil's own proxy (tinfoil_helper.py), only the pinned program, run
-for a session and ended with it; its sign-in, a plan's and never API credits; and each request sealed here to the
+"""A Tinfoil Pro or Ultra plan as a provider: Tinfoil's own proxy (tinfoil_helper.py), only the pinned program, installed,
+signed in, started and stopped from the window, one for every session; its sign-in, a plan's and never API credits; and each request sealed here to the
 router attested through it (llm/tinfoil_plan.py), with no key of the user's. A program of the test's own stands in for
 Tinfoil's, and no request leaves this computer."""
 
@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -22,7 +23,8 @@ from daprivatecoder.llm import tinfoil_plan
 from daprivatecoder.llm.private_mode import PrivateModeError, Verified
 from daprivatecoder.proxy import upstream_refusal
 from daprivatecoder.server import create_app
-from daprivatecoder.tinfoil_helper import CREDITS, PLAN, Helper, HelperError
+from daprivatecoder.tinfoil_helper import (CREDITS, FAILED, OFF, PLAN, RUNNING, STARTING, HelperError, ProxyOff, Runner,
+                                           Running, Shared)
 
 from test_proxy import call, make, message
 from test_sealed_providers import TINFOIL_CAPS, FakeSealed
@@ -38,7 +40,9 @@ import http.server, json, os, sys, time
 args = sys.argv[1:]
 kept = os.environ["TINFOIL_PROXY_AUTH_FILE"]
 mode = open(kept + ".mode").read() if os.path.exists(kept + ".mode") else ""
+page = "https://dash.tinfoil.sh/oauth/authorize?state=x"
 if args[0] == "login":
+    print("Opening browser to sign in to Tinfoil...\\nIf the browser does not open automatically, visit:\\n" + page, file=sys.stderr, flush=True)
     if mode == "never":
         time.sleep(60)
     if mode == "refused":
@@ -50,6 +54,8 @@ if args[0] == "logout":
     sys.exit()
 if mode == "broken":
     sys.exit("no router could be verified")
+if mode == "slow":
+    time.sleep(60)
 class Answer(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = json.dumps({"enclave": "router-0.tinfoil.sh", "path": self.path, "host": self.headers["Host"]}).encode()
@@ -71,6 +77,10 @@ def program(monkeypatch, tmp_path):
         "tinfoil-proxy-test", len(data), hashlib.sha256(data).hexdigest())})
     monkeypatch.setenv("TINFOIL_PROXY_AUTH_FILE", str(tmp_path / "auth.json"))
     monkeypatch.setattr(tinfoil_helper.shutil, "which", lambda name: None)
+    # a port of the test's own: the real one is one for the whole computer, and suites run side by side
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(tinfoil_helper, "PORTS", (s.getsockname()[1],))
     path = tinfoil_helper.own_path()
     path.parent.mkdir(parents=True)
     path.write_bytes(data)
@@ -104,6 +114,10 @@ def test_only_the_pinned_program_is_ever_run(program, monkeypatch):
         tinfoil_helper.found()
 
 
+def test_it_listens_where_the_proxy_itself_does_by_default():
+    assert list(tinfoil_helper.PORTS)[0] == 3301
+
+
 def test_the_pins_are_the_releases_files():
     assert tinfoil_helper.RELEASE.startswith("https://github.com/tinfoilsh/tinfoil-proxy/releases/download/v")
     for name, size, digest in tinfoil_helper.PROGRAMS.values():
@@ -132,7 +146,7 @@ def test_a_stopped_download_leaves_nothing(program):
     stop = threading.Event()
     stop.set()
     client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=iter([PROGRAM.encode()]))))
-    with pytest.raises(HelperError, match="stopped"):
+    with pytest.raises(HelperError, match="Stopped"):
         tinfoil_helper.install(stop, client=client)
     assert list(program.parent.iterdir()) == []
 
@@ -164,57 +178,168 @@ def test_the_sign_in_goes_to_tinfoil_whatever_the_environment_says():
 
 # ---------------------------------------------------------------------- running it
 
-async def test_it_runs_on_this_computer_alone_once_and_ends_with_the_session(program):
-    helper = Helper()
-    url, again = await asyncio.gather(helper.url(), helper.url())
-    assert url == again and url.startswith("http://127.0.0.1:")
-    first = helper._process
-    first.kill()
-    first.wait(5)
-    assert await helper.url() and helper._process is not first                 # one that ended is started again
-    await helper.close()
-    assert helper._process.poll() is not None
-    with pytest.raises(HelperError, match="ending"):
-        await helper.url()
+def until(true, seconds=15):
+    end = time.monotonic() + seconds
+    while not (got := true()) and time.monotonic() < end:
+        time.sleep(0.01)
+    return got
 
 
-async def test_one_that_cant_start_says_why_at_once(program):
-    mode("broken")
+@pytest.fixture
+def runner(program):
+    made = []
+
+    def make(**more):
+        made.append(Runner(**more))
+        return made[-1]
+    yield make
+    for r in made:
+        r.close()
+
+
+def answers(url):
+    try:
+        return httpx.get(url + "/healthz", timeout=2, trust_env=False).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+async def test_the_window_runs_one_and_every_session_finds_it_there_until_it_is_stopped(runner):
+    r = runner()
+    with pytest.raises(ProxyOff, match="is stopped. Start it in DA Private Coder's window"):
+        await Shared().at()
+    r.start()
+    r.start()                                               # one, however often it is asked for
+    assert r.state()["run"] in (STARTING, RUNNING)
+    first, second = await asyncio.gather(Shared().at(), Shared().at())        # each waits for one that is starting
+    assert first == second and first.url == r.state()["url"] and answers(first.url)
     began = time.monotonic()
-    with pytest.raises(HelperError, match="couldn't start: no router could be verified"):
-        await Helper().url()
+    assert await asyncio.to_thread(r.stop) and time.monotonic() - began < 4
+    assert r.state() == {"run": OFF, "url": "", "why": ""} and not answers(first.url)
+    assert not tinfoil_helper.shared_path().exists()
+    with pytest.raises(ProxyOff):
+        await Shared().at()
+    r.start()
+    assert (again := await Shared().at()).since != first.since and answers(again.url)      # another run: attested again
+
+
+def test_it_listens_at_its_usual_port_or_the_next_one_free(monkeypatch, runner):
+    with socket.socket() as taken, socket.socket() as after:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        after.bind(("127.0.0.1", 0))
+        free = after.getsockname()[1]
+        after.close()
+        monkeypatch.setattr(tinfoil_helper, "PORTS", (taken.getsockname()[1], free))
+        assert tinfoil_helper._port() == free
+        monkeypatch.setattr(tinfoil_helper, "PORTS", (taken.getsockname()[1],))
+        assert tinfoil_helper._port() not in (0, taken.getsockname()[1])
+
+
+def test_one_that_ends_is_started_again_by_itself(runner):
+    r = runner(again_seconds=(0.01,))
+    r.start()
+    first = until(lambda: r.state()["run"] == RUNNING and tinfoil_helper.shared()["since"])
+    pid = int(subprocess.run(["pgrep", "-n", "-P", str(os.getpid()), "-f", "--", "--port"], capture_output=True, text=True).stdout)
+    os.kill(pid, 9)
+    assert until(lambda: r.state()["run"] == RUNNING and tinfoil_helper.shared()["since"] not in (0, first))
+    assert answers(r.state()["url"])
+
+
+async def test_one_that_cant_start_says_why_at_once_and_waits_before_each_try(program, runner):
+    mode("broken")
+    r = runner(again_seconds=(60,))
+    began = time.monotonic()
+    r.start()
+    with pytest.raises(HelperError, match="isn't running: no router could be verified.*keeps trying"):
+        await Shared().at()
     assert time.monotonic() - began < 10
+    failed = tinfoil_helper.shared()["since"]
+    await asyncio.sleep(0.3)                                # its end, read late, isn't a reason to try again at once
+    assert tinfoil_helper.shared()["since"] == failed
+    mode("")
+    r.start()                                               # Try now
+    assert until(lambda: r.state()["run"] == RUNNING)
 
 
-def test_it_ends_when_the_session_is_killed(program):
-    code = ("import asyncio, hashlib, os\nfrom daprivatecoder import tinfoil_helper as t\n"
-            f"t.found = lambda: {str(program)!r}\n"
-            "async def go():\n    h = t.Helper(); await h.url(); print(h._process.pid, flush=True); os.kill(os.getpid(), 9)\n"
-            "asyncio.run(go())")
-    pid = int(subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60).stdout)
+def test_one_that_never_listens_is_given_up_and_stop_ends_it_at_once(program, runner):
+    mode("slow")
+    r = runner(start_seconds=0.3, again_seconds=(60,))
+    r.start()
+    assert until(lambda: r.state()["run"] == FAILED) and "wasn't ready within 0.3 seconds" in r.state()["why"]
+    r.stop()
+    r = runner()
+    r.start()
+    began = time.monotonic()
+    assert r.stop() and time.monotonic() - began < 4 and r.state()["run"] == OFF
 
-    def running():
-        try:
-            with open(f"/proc/{pid}/stat") as f:
-                return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-        except OSError:
-            return False
-    until = time.monotonic() + 10
-    while running() and time.monotonic() < until:
-        time.sleep(0.02)
-    assert not running()
+
+def test_stopped_and_started_as_fast_as_can_be_it_ends_as_asked_last(runner):
+    r = runner()
+    for _ in range(5):
+        r.start()
+        assert r.stop()
+    r.start()
+    assert until(lambda: r.state()["run"] == RUNNING)
+    left = subprocess.run(["pgrep", "-c", "-P", str(os.getpid()), "-f", "--", "--port"], capture_output=True, text=True).stdout
+    assert left.strip() == "1"
+
+
+def test_nothing_starts_once_the_window_is_closing(runner):
+    r = runner()
+    r.close()
+    r.start()
+    assert r.state()["run"] == OFF
+
+
+def test_it_ends_when_the_window_is_killed(program):
+    code = ("import os, time\nfrom daprivatecoder import tinfoil_helper as t\n"
+            f"r = t.Runner(lambda: {str(program)!r}); r.start()\n"
+            "while r.state()['run'] != t.RUNNING: time.sleep(0.01)\n"
+            "print(r.state()['url'], flush=True); os.kill(os.getpid(), 9)\n")
+    url = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60).stdout.strip()
+    assert url.startswith("http://127.0.0.1:") and until(lambda: not answers(url))
+
+
+@pytest.mark.parametrize("kept, run", [
+    ('{"run": "running", "port": 3301, "since": 5}', RUNNING), ('{"run": "running", "port": "evil.example:80"}', OFF),
+    ('{"run": "running", "port": 0}', OFF), ('{"run": "starting"}', STARTING), ("[]", OFF), ("{", OFF), ("", OFF)])
+async def test_a_session_takes_only_a_port_from_what_the_window_says(kept, run):
+    path = tinfoil_helper.shared_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(kept)
+    assert tinfoil_helper.shared()["run"] == run
+    if run == RUNNING:
+        assert await Shared().at() == Running("http://127.0.0.1:3301", 5)
+    if run == STARTING:
+        with pytest.raises(HelperError, match="still starting"):
+            await Shared(start_seconds=0.1).at()
+
+
+@pytest.mark.parametrize("lines, said", [
+    # the proxy's own words with no network (0.4.1, Dec 31 2026)
+    (['Use "tinfoil-proxy [command] --help" for more information about a command.', "",
+      'network error: Get "https://inference.tinfoil.sh/.well-known/tinfoil-attestation?nonce=57": dial tcp: lookup inference.tinfoil.sh: '
+      'connect: network is unreachable (first attempt: network error: Get "https://x/": dial tcp: refused)'],
+     "Tinfoil couldn't be reached (network is unreachable)"),
+    (["listen tcp 127.0.0.1:3301: bind: address already in use"], "listen tcp 127.0.0.1:3301: bind: address already in use"),
+    (['bad answer from "https://api.tinfoil.sh/oauth/token?code=secret"'], "bad answer from api.tinfoil.sh"), ([" ", ""], "")])
+def test_why_it_ended_is_said_shortly_and_without_an_addresss_query(lines, said):
+    assert tinfoil_helper._said(lines) == said
 
 
 # ---------------------------------------------------------------------- sealed through it
 
 class Runs:
-    """A Helper that is always up, at `at`."""
+    """The window's proxy, always up, or `why` it isn't."""
 
-    def __init__(self, at="http://127.0.0.1:9"):
-        self.at = at
+    def __init__(self, url="http://127.0.0.1:9", since=1, why=None):
+        self.now, self.why = Running(url, since), why
 
-    async def url(self):
-        return self.at
+    async def at(self):
+        if self.why:
+            raise self.why
+        return self.now
 
 
 def enclave(pays=PLAN, helper=None, verified=None):
@@ -240,23 +365,30 @@ async def test_the_router_is_attested_through_the_proxy_and_again_when_the_proxy
     attested, asked = enclave(helper=helper)
     await attested.current()
     await attested.current()
-    helper.at = "http://127.0.0.1:10"
+    helper.now = Running("http://127.0.0.1:9", 2)            # started again, at the same port
     await attested.current()
-    assert asked == ["http://127.0.0.1:9", "http://127.0.0.1:10"]
+    helper.now = Running("http://127.0.0.1:10", 3)
+    await attested.current()
+    assert asked == ["http://127.0.0.1:9", "http://127.0.0.1:9", "http://127.0.0.1:10"]
 
 
-async def test_the_document_asked_for_is_the_routers_through_the_proxy(program):
-    helper = Helper()
-    url = await helper.url()
-    try:
-        seen = {}
+async def test_a_proxy_the_user_stopped_isnt_asked_again_and_one_that_failed_is():
+    for why, final in ((ProxyOff("Tinfoil's proxy is stopped."), True), (HelperError("Tinfoil's proxy isn't running."), False)):
+        attested, asked = enclave(helper=Runs(why=why))
+        with pytest.raises(PrivateModeError, match=f"{why} Nothing was sent.") as e:
+            await attested.current()
+        assert bool(getattr(e.value, "final", False)) is final and not asked
 
-        def verify(host, origin, secret, *, client):
-            seen.update(host=host, origin=origin, said=client.get(origin + "/.well-known/x?nonce=1").json())
-            return "verified"
-        assert await asyncio.to_thread(tinfoil_plan.verify_through, url, "s", verify=verify) == "verified"
-    finally:
-        await helper.close()
+
+async def test_the_document_asked_for_is_the_routers_through_the_proxy(runner):
+    runner().start()
+    url = (await Shared().at()).url
+    seen = {}
+
+    def verify(host, origin, secret, *, client):
+        seen.update(host=host, origin=origin, said=client.get(origin + "/.well-known/x?nonce=1").json())
+        return "verified"
+    assert await asyncio.to_thread(tinfoil_plan.verify_through, url, "s", verify=verify) == "verified"
     assert seen["host"] == "router-0.tinfoil.sh" and seen["origin"] == "https://router-0.tinfoil.sh"
     assert seen["said"]["path"] == "/.well-known/x?nonce=1" and seen["said"]["host"] == url.removeprefix("http://")
 
@@ -345,43 +477,105 @@ def window(monkeypatch, tmp_path, program, ring):
     monkeypatch.setattr(manager.editor, "EDITORS", ())
     app = create_app(WINDOW_TOKEN, its := manager.Manager())
     app.state.manager = its
-    return app
+    yield app
+    its.proxy.close()
 
 
-async def test_the_window_signs_in_and_out_and_takes_no_key(window):
+async def ask(window, what):
+    return await window_call(window, "POST", "/api/tinfoil-proxy", {"do": what})
+
+
+def runs(window, now=RUNNING):
+    return until(lambda: window.state.manager.proxy_state()["run"] == now)
+
+
+async def test_the_window_installs_signs_in_starts_and_stops_it(window, program, monkeypatch):
+    data = program.read_bytes()
+    program.unlink()
+    monkeypatch.setattr("daprivatecoder.llm.secure_http.make_client", lambda *a, **k: httpx.Client(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, content=iter([data[:100], data[100:]])))))
     st = (await window_call(window, "POST", "/api/setup", {"provider": "tinfoil-plan"}))[1]
     assert st["config"]["profiles"]["private"]["provider"] == "tinfoil-plan" and st["start"] == "private"
-    assert st["setup_ready"] is False and st["services"]["private"] == "tinfoil"
+    assert st["services"]["private"] == "tinfoil" and st["ready"]["private"] is False and st["setup_ready"] is False
+    assert (st["proxy"]["installed"], st["proxy"]["pays"], st["proxy"]["run"]) == (False, "", OFF)
+    status, said = await ask(window, "start")
+    assert status == 400 and "install it first" in said["error"]
+    st = (await ask(window, "install"))[1]
+    assert program.exists() and st["proxy"]["installed"] is True and st["proxy"]["size"] == len(data)
+    status, said = await ask(window, "start")
+    assert status == 400 and "Sign in" in said["error"] and st["proxy"]["run"] == OFF
+    st = (await ask(window, "sign-in"))[1]
+    assert st["setup_ready"] is True and st["setup_key"]["pays"] == PLAN                 # and it starts by itself
+    assert st["proxy"]["run"] in (STARTING, RUNNING) and st["ready"]["private"] is True
+    assert runs(window) and answers((await window_call(window, "GET", "/api/tinfoil-proxy"))[1]["url"])
+    st = (await ask(window, "stop"))[1]
+    assert st["proxy"]["run"] == OFF and st["ready"]["private"] is False and st["tinfoil_proxy"] is False
+    # stopped by the user: nothing but Start starts it again
+    await window_call(window, "POST", "/api/profile", {"profile": "private", "fields": {"reasoning": "high"}})
+    window.state.manager.proxy_follow()
+    assert window.state.manager.proxy_state()["run"] == OFF
+    st = (await ask(window, "start"))[1]
+    assert st["ready"]["private"] is True and st["tinfoil_proxy"] is True and runs(window)
+    st = (await ask(window, "sign-out"))[1]
+    assert (st["proxy"]["pays"], st["proxy"]["run"], st["ready"]["private"]) == ("", OFF, False)
+    assert (await ask(window, "x"))[0] == 400
+
+
+async def test_a_sign_in_that_pays_with_credits_starts_nothing_and_a_plan_has_no_key(window):
+    await window_call(window, "POST", "/api/setup", {"provider": "tinfoil-plan"})
+    mode("credits")
+    st = (await ask(window, "sign-in"))[1]
+    assert st["provider_keys"]["private"]["pays"] == CREDITS and st["ready"]["private"] is False and st["proxy"]["run"] == OFF
     status, said = await window_call(window, "POST", "/api/key", {"key": "tk_123456", "provider": "tinfoil-plan"})
     assert status == 400 and "has no API key" in said["error"]
-    st = (await window_call(window, "POST", "/api/tinfoil-plan", {"do": "sign-in"}))[1]
-    assert st["ready"]["private"] is True and st["setup_ready"] is True and st["setup_key"]["pays"] == PLAN
-    st = (await window_call(window, "POST", "/api/tinfoil-plan", {"do": "sign-out"}))[1]
-    assert st["ready"]["private"] is False
-    mode("credits")
-    st = (await window_call(window, "POST", "/api/tinfoil-plan", {"do": "sign-in"}))[1]
-    assert st["provider_keys"]["private"]["pays"] == CREDITS and st["ready"]["private"] is False
-    assert (await window_call(window, "POST", "/api/tinfoil-plan", {"do": "x"}))[0] == 400
 
 
-async def test_a_sign_in_under_way_is_stopped_at_once(window):
+@pytest.mark.parametrize("provider, stopped, runs_then", [("tinfoil-plan", False, True), ("tinfoil-plan", True, False), ("nanogpt", False, False)])
+def test_it_starts_with_the_window_where_it_is_used_and_wasnt_stopped(window, provider, stopped, runs_then):
+    signs(PLAN)
+    its = window.state.manager
+    its.save_profile("private", {"provider": provider})
+    if stopped:
+        its.proxy_stop()
+    its.proxy_follow()
+    assert (its.proxy_state()["run"] != OFF) is runs_then
+
+
+async def test_a_session_ready_to_start_waits_on_nothing_but_a_failed_proxy(window):
+    signs(PLAN)
+    mode("broken")
+    await window_call(window, "POST", "/api/profile", {"profile": "private", "fields": {"provider": "tinfoil-plan"}})
+    assert runs(window, FAILED)
+    st = (await window_call(window, "GET", "/api/state"))[1]
+    assert st["ready"]["private"] is False and st["proxy"]["why"] == "no router could be verified"
+
+
+async def test_a_sign_in_under_way_shows_its_page_and_is_cancelled_at_once(window):
     mode("never")
-    waiting = asyncio.ensure_future(window_call(window, "POST", "/api/tinfoil-plan", {"do": "sign-in"}))
-    while window.state.manager._plan_stop is None:
-        await asyncio.sleep(0.01)
-    assert (await window_call(window, "POST", "/api/tinfoil-plan", {"do": "sign-in"}))[0] == 400        # one at a time
+    waiting = asyncio.ensure_future(ask(window, "sign-in"))
+    while not (now := (await window_call(window, "GET", "/api/tinfoil-proxy"))[1])["page"]:
+        await asyncio.sleep(0.02)
+    assert now["step"] == "sign-in" and now["page"] == "https://dash.tinfoil.sh/oauth/authorize?state=x"
+    assert (await ask(window, "sign-in"))[0] == 400 and (await ask(window, "install"))[0] == 400        # one at a time
     began = time.monotonic()
-    await window_call(window, "POST", "/api/tinfoil-plan", {"do": "stop"})
+    await ask(window, "cancel")
     status, said = await asyncio.wait_for(waiting, 5)
-    assert status == 400 and "stopped" in said["error"] and time.monotonic() - began < 3
+    assert status == 400 and "Stopped" in said["error"] and time.monotonic() - began < 3
+    assert (await window_call(window, "GET", "/api/tinfoil-proxy"))[1]["step"] == ""
     mode("")
-    assert (await window_call(window, "POST", "/api/tinfoil-plan", {"do": "sign-in"}))[0] == 200      # and again
+    assert (await ask(window, "sign-in"))[0] == 200      # and again
 
 
-def test_the_commands_sign_in_and_out(program, capsys, ring):
+def test_the_commands_sign_in_and_out(program, capsys, ring, monkeypatch):
     from daprivatecoder import cli
     assert cli.main(["tinfoil-plan", "status"]) == 0 and "Not signed in" in capsys.readouterr().out
     assert cli.main(["tinfoil-plan", "sign-in"]) == 0 and "Signed in to your Tinfoil plan" in capsys.readouterr().out
+    monkeypatch.setattr("daprivatecoder.gate.window_open", lambda: True)
+    for said, words in (({"run": RUNNING, "port": 3301}, "is running on http://127.0.0.1:3301"), ({"run": FAILED, "why": "no network"},
+                        "isn't running: no network"), ({}, "is stopped: start it")):
+        tinfoil_helper.shared_path().parent.mkdir(parents=True, exist_ok=True)
+        tinfoil_helper.shared_path().write_text(json.dumps(said))
+        assert cli.main(["tinfoil-plan", "status"]) == 0 and words in capsys.readouterr().out
     assert cli.main(["tinfoil-plan", "sign-out"]) == 0
     with pytest.raises(SystemExit):
         cli.main(["key", "status", "--provider", "tinfoil-plan"])

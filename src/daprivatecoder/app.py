@@ -372,7 +372,7 @@ def window_server(config, closing: asyncio.Event):
 def main(argv: list[str] | None = None) -> None:
     import uvicorn
 
-    from . import commands
+    from . import commands, tinfoil_helper
     from .manager import Manager
     from .server import Launches, create_app
 
@@ -421,10 +421,14 @@ def main(argv: list[str] | None = None) -> None:
             use_browser, notice = True, f"{problem}. Running in your web browser until then."
             print(notice, file=sys.stderr)
     desktop = None if use_browser else Desktop()
+    manager = Manager(ui_notice=notice, can_choose_folder=desktop is not None)
+    # no proxy of Tinfoil's runs yet, whatever a window that crashed left said of its own (before any session may ask)
+    manager.proxy.stop()
     # DA Private Coder is open: sessions may send while this process runs, however it ends (gate.py)
     from . import gate
     gate.hold()
-    manager = Manager(ui_notice=notice, can_choose_folder=desktop is not None)
+    # Tinfoil's proxy, where a profile is on a Tinfoil plan, it is set up and the user didn't stop it
+    threading.Thread(target=manager.proxy_follow, daemon=True, name="tinfoil-proxy-start").start()
     try:
         commands.refresh()                   # an AppImage that moved: the commands it installed follow it
     except OSError:
@@ -525,10 +529,15 @@ def main(argv: list[str] | None = None) -> None:
         recentguard.put_back()          # GTK writes the list from its model as the loop ends
         # closed: its sessions stop at their next request from now on, and a folder chooser left open stops waiting
         gate.let_go()
+        # Tinfoil's proxy, asked to end while the server is; one that doesn't in time gets the kernel's word as this
+        # process ends
+        ending = threading.Thread(target=manager.proxy.close, daemon=True, name="tinfoil-proxy-stop")
+        ending.start()
         if desktop is not None:
             desktop.closing.set()
         server.should_exit = True
         # in the browser, wait_for_server has waited for it already, as long as it is waited for
         thread.join(timeout=1 if use_browser else SERVER_STOP_SECONDS)
+        ending.join(timeout=0.5 if server.force_exit else tinfoil_helper.STOP_SECONDS)       # asked twice: at once
         # and the process ends, whatever its workers still wait on (a keyring, a share): Python would wait for them
         leaving.leave()

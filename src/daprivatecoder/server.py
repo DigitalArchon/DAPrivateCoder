@@ -222,17 +222,21 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
             await in_thread(manager.set_key, str(body.get("key") or ""), provider, profile)
         return await in_thread(manager.state)
 
-    async def tinfoil_plan(request, body):
+    async def tinfoil_proxy(request, body):
+        if request.method == "GET":
+            return await in_thread(manager.proxy_state)         # the page's look while something is under way
         do = body.get("do")
-        if do == "stop":
-            manager.plan_stop()
+        if do == "cancel":
+            manager.proxy_cancel()                              # the download or the sign-in under way
             return {"ok": True}
-        if do == "sign-in":
-            await manager.plan_sign_in()
-        elif do == "sign-out":
-            await in_thread(manager.plan_sign_out)
+        if do == "install":
+            await manager.proxy_install()
+        elif do == "sign-in":
+            await manager.proxy_sign_in()
+        elif do in ("sign-out", "start", "stop"):
+            await in_thread({"sign-out": manager.proxy_sign_out, "start": manager.proxy_start, "stop": manager.proxy_stop}[do])
         else:
-            raise UserError("Say sign-in, sign-out or stop.")
+            raise UserError("Say install, sign-in, sign-out, start, stop or cancel.")
         return await in_thread(manager.state)
 
     async def install(request, body):
@@ -259,6 +263,7 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
 
     async def profile(request, body):
         await in_thread(manager.save_profile, str(body.get("profile") or "private"), body.get("fields") or {})
+        await in_thread(manager.proxy_follow)                   # a profile on a Tinfoil plan from now on, maybe
         return await in_thread(manager.state)
 
     async def theme(request, body):
@@ -281,6 +286,7 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
 
     async def setup(request, body):
         await in_thread(manager.setup_provider, str(body.get("provider") or ""), str(body.get("base_url") or ""))
+        await in_thread(manager.proxy_follow)
         return await in_thread(manager.state)
 
     async def start(request, body):
@@ -350,7 +356,7 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
         Route("/api/launch", launch, methods=["POST"]),
         Route("/api/state", api(state, own=False)),
         Route("/api/key", api(key), methods=["POST"]),
-        Route("/api/tinfoil-plan", api(tinfoil_plan), methods=["POST"]),
+        Route("/api/tinfoil-proxy", api(tinfoil_proxy, own=lambda request: request.method == "POST"), methods=["GET", "POST"]),
         Route("/api/commands", api(install), methods=["POST"]),
         Route("/api/editor", api(editor_switch), methods=["POST"]),
         Route("/api/folder", api(folder), methods=["POST"]),

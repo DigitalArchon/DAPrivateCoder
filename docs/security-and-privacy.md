@@ -137,11 +137,11 @@ checked on this computer. Nothing else is asked for on this path: not Tinfoil's 
 Tinfoil sees your account, the model, when, how much and what it costs, never what was said.
 
 **On a Pro or Ultra plan** (the provider "Tinfoil subscription") the same sealed requests go to
-Tinfoil's own proxy, run on this computer for the session, which adds your sign-in and passes them on
+Tinfoil's own proxy, which the window runs on this computer, and which adds your sign-in and passes them on
 ([below](#on-a-tinfoil-pro-or-ultra-plan-preliminary)). That program makes connections of its own: to
-Tinfoil, for the sign-in, its choice of router and that router's attestation. It is downloaded from
-GitHub (`https://github.com/tinfoilsh/tinfoil-proxy`), only when you sign in and don't have it, and
-signing in opens Tinfoil's page in your browser. The list of models still comes from
+Tinfoil, for the sign-in, its choice of router and that router's attestation, each time it starts. It
+is downloaded from GitHub (`https://github.com/tinfoilsh/tinfoil-proxy`), only when you press Install
+(or sign in with the command and don't have it), and signing in opens Tinfoil's page in your browser. The list of models still comes from
 `inference.tinfoil.sh`, without a sign-in.
 
 ### Chutes (llm.chutes.ai, api.chutes.ai, claude.chutes.ai): sessions on Chutes (preliminary)
@@ -464,9 +464,13 @@ allowance only to a sign-in through a program of its own, so the app runs **Tinf
   readable by you alone, not in your keyring: that is the proxy's own way, and a proxy you run
   yourself shares it. The app reads from it only whether it is a plan's or pays with API credits, and
   refuses the second. Signing out revokes it at Tinfoil.
-- **Other programs could use your plan while a session runs.** The proxy listens on a port of this
-  computer and asks who is there of no one, so another program running here could send requests on
-  your plan. It couldn't read yours. The proxy ends with the session.
+- **Other programs could use your plan while the proxy runs.** It listens on a port of this computer
+  (3301, or the next free one) and asks who is there of no one, so another program running here could
+  send requests on your plan. It couldn't read yours. The proxy runs while the app is open, one for
+  every session on the plan, until you press Stop; it ends with the app, however the app ends.
+- **Stopped means stopped.** No session runs a proxy of its own: with the window's stopped, a request
+  is refused and nothing is sent. A proxy that ends by itself is started again, and the router it
+  chooses then is verified before anything is sealed to it.
 - **Nothing falls back to API credits.** When the allowance is used up, the request is refused, with
   the time it resets, and isn't tried again.
 
@@ -785,7 +789,8 @@ It can't prove that nothing else on the computer reports.
 - **Running sessions**: `~/.local/state/daprivatecoder/sessions/`, each session's settings file with
   its token, and what it runs where, readable only by you and gone with the session;
   `window.lock`, held while the app is open; `limits/`, when each request of the last minute went to a
-  provider with limits (times alone: not which session's, nor what it was); and `proxy-errors.log`, what the proxies write when
+  provider with limits (times alone: not which session's, nor what it was); `tinfoil-proxy.json`, while
+  Tinfoil's proxy runs, its port on this computer; and `proxy-errors.log`, what the proxies write when
   something goes wrong.
 - **The editor's script** in `~/.local/share/daprivatecoder/editor/`, in a folder only you can open
   (set so as the window starts, where an earlier version left it open to your group or to everyone),
@@ -793,8 +798,9 @@ It can't prove that nothing else on the computer reports.
   settings name the script, and a copy of them from before is kept beside them
   (`*.daprivatecoder-backup`). From source, Tinfoil's V3 verifier in
   `~/.local/share/daprivatecoder/tinfoil-v3/`, where `tools/install_tinfoil_v3.py` puts it.
-- **For a Tinfoil plan**, once you sign in: Tinfoil's proxy, in
-  `~/.local/share/daprivatecoder/tinfoil-proxy/`, and its sign-in, in `~/.tinfoil/proxy_auth.json`.
+- **For a Tinfoil plan**: Tinfoil's proxy, once you install it, in
+  `~/.local/share/daprivatecoder/tinfoil-proxy/`, and once you sign in, its sign-in, in
+  `~/.tinfoil/proxy_auth.json`.
 - **Your keyring**: your API keys, and an address typed with a password.
 - **Public records the private models' checks fetched**: Sigstore's library keeps its public trust
   root in its own folders (`~/.local/share/sigstore-python` and `~/.cache/sigstore-python`).

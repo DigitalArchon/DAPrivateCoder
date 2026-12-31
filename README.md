@@ -234,17 +234,24 @@ Both are built after SealedLore's, and labelled preliminary.
   connection is pinned to the TLS key it proves, and each request is sealed (EHBP) post-quantum, to
   the router's attested ML-KEM-768 with X25519 key. Its list of models and its attestation need no
   key; **Enclave checks** can check it now, and say which key each request is sealed with.
-- **Tinfoil on your Pro or Ultra plan** (Settings → Private → Provider: Tinfoil subscription, then **Sign
-  in with Tinfoil**, or `daprivatecoder tinfoil-plan sign-in`): the same models, paid by the plan's
-  allowance instead of API credits. Tinfoil gives that only to a sign-in through a program of its
-  own, so the app uses [Tinfoil's proxy](https://github.com/tinfoilsh/tinfoil-proxy) for the
-  sign-in: it downloads version 0.4.1 from GitHub (about 33 MB) and keeps it only if its SHA-256 is
-  the one the app was checked with, or uses the same file where you installed it yourself. Choose
-  your plan in the browser: a sign-in that pays with API credits isn't used. Each request is still
-  sealed on your computer, to the router the app checks itself through the proxy, so the proxy
-  can't read it. Requests keep to the plan's limits, 5 at once and 30 a minute on Pro (**Limits**,
-  above). When the allowance is used up, the session says when it resets; nothing is charged
-  to API credits. Signing out signs out a Tinfoil proxy of your own too: they share one sign-in.
+- **Tinfoil on your Pro or Ultra plan** (Settings → Private → Provider: Tinfoil subscription): the same
+  models, paid by the plan's allowance instead of API credits. Tinfoil gives that only to a sign-in
+  through a program of its own, [Tinfoil's proxy](https://github.com/tinfoilsh/tinfoil-proxy), which
+  isn't part of this app. The **Tinfoil proxy** panel sets it up and runs it:
+  - **Install** downloads version 0.4.1 from GitHub (33 MB) and keeps it only if its SHA-256 is the one
+    the app was checked with. The same file where you installed it yourself is used as it is.
+  - **Sign in** opens Tinfoil's page in your browser: choose your plan there. A sign-in that pays with
+    API credits isn't used. Signing out signs out a Tinfoil proxy of your own too: they share one
+    sign-in.
+  - **Start** and **Stop**: one proxy, at `127.0.0.1:3301` (the next free port if another program has
+    that one), for every session on the plan. It starts once you have signed in, and with the app
+    after that, until you press Stop; it ends when you quit. Stopping it stops the sessions on your
+    plan at their next request.
+
+  Each request is still sealed on your computer, to the router the app checks itself through the
+  proxy, so the proxy can't read it. Requests keep to the plan's limits, 5 at once and 30 a minute
+  on Pro (**Limits**, above). When the allowance is used up, the session says when it resets; nothing
+  is charged to API credits.
 - **Chutes** (Settings → TEE → Provider: Chutes, and your Chutes key): its `-TEE` models are
   end-to-end encrypted to one Chutes instance, with **partial privacy**: each instance's Intel TDX
   quote, for a number of ours, must bind the key the request is sealed to (ML-KEM-768), NVIDIA must
@@ -433,7 +440,7 @@ session needs DA Private Coder open.
 | `daprivatecoder editor on\|off\|status [vscodium\|code] [--profile NAME\|usual]` | The switch for Claude Code in the editor; with `--profile`, how any folder not chosen runs |
 | `daprivatecoder editor folder PATH private\|tee\|standard\|usual [--only]` | How Claude Code in the editor runs in a folder and the folders in it, or, with `--only`, in that folder alone |
 | `daprivatecoder key set\|clear\|status [--provider chutes\|tinfoil\|openrouter\|anthropic\|custom]` | An API key, in your keyring (GNOME Keyring or KWallet): NanoGPT's unless said |
-| `daprivatecoder tinfoil-plan sign-in\|sign-out\|status` | A Tinfoil Pro or Ultra plan's sign-in, for private sessions on it |
+| `daprivatecoder tinfoil-plan sign-in\|sign-out\|status` | A Tinfoil Pro or Ultra plan's sign-in, for private sessions on it, and whether Tinfoil's proxy runs |
 | `daprivatecoder check [--profile NAME]` | Attest the enclaves (a TEE profile's models too); list the models, their prices, and any your profile uses that are gone |
 | `daprivatecoder log [-n N]` | The last requests and searches: model, sealed or not, tokens, cost |
 | `daprivatecoder status` | What is set up here |
