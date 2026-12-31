@@ -183,7 +183,7 @@ def test_a_private_session_offers_nanogpt_or_tinfoil_and_a_tee_one_nanogpt_or_ch
     code = script("PROVIDERS", "KINDS", "providersFor", "serviceOf", "SEALED_KINDS", "kindOn") + """
 const test = ([kind, service]) => [providersFor(kind), kindOn({ services: { [kind]: service } }, kind).chip[1]];"""
     assert run(code, [["private", "tinfoil"], ["tee", "chutes"], ["tee", ""], ["standard", "chutes"]]) == [
-        [["nanogpt", "tinfoil"], "end-to-end encrypted (Tinfoil, post-quantum)"],
+        [["nanogpt", "tinfoil", "tinfoil-plan"], "end-to-end encrypted (Tinfoil, post-quantum)"],
         [["nanogpt", "chutes"], "end-to-end encrypted (Chutes, partial)"],
         [["nanogpt", "chutes"], "TEE: not end-to-end encrypted"],
         [["nanogpt", "chutes", "openrouter", "anthropic", "custom", "custom-anthropic"], "not private"]]
@@ -210,6 +210,9 @@ def test_a_sealed_request_and_an_attestation_say_which_suite_they_seal_with():
                       {"sent": "sealed", "sealing": "x25519"}, {"sent": "sealed"}]) == [
         "end-to-end encrypted, straight to Tinfoil's verified router, post-quantum",
         "end-to-end encrypted, to the verified enclave, X25519 only", "end-to-end encrypted, to the verified enclave"]
+    # on a plan it isn't "straight to" Tinfoil: Tinfoil's proxy carries it
+    assert run(went, [{"sent": "sealed", "service": "tinfoil", "provider": "tinfoil-plan", "sealing": "mlkem768-x25519"}]) == [
+        "end-to-end encrypted to Tinfoil's verified router, on your plan, post-quantum"]
     checked = script("tinfoilChecked") + "\nconst test = (ta) => tinfoilChecked(ta);"
     said, older = run(checked, [{"t": "2026-12-21T22:01:02", "expires_at": "2026-12-26T20:19:30Z"},
                                 {"t": "2026-12-01T10:00:00"}])
@@ -473,7 +476,7 @@ const test = ([list, loading]) => {
 def test_the_header_and_start_agree_on_whether_new_sessions_can_start():
     """Another kind ready made the header "Ready · new sessions are Private" beside a Start saying "Can't start yet";
     and with the settings file in error Start asked for an API key (until Nov 2026)."""
-    code = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "providerName", "unlisted", "renderTop",
+    code = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "providerName", "onPlan", "unlisted", "renderTop",
                   "notReady") + """
 const S = { models: {}, modelsLoading: {}, modelsError: {} };
 const shown = { "#status": {}, "#status-text": {}, "#banner": { classList: { toggle: () => {} } } };
@@ -487,6 +490,11 @@ const test = (st) => { renderTop(st); return [shown["#status-text"].textContent,
          "ready": {"private": False, "tee": False, "standard": False}, "start": "standard"}])
     assert private == ["Private sessions need an API key", "Can't start yet: add your NanoGPT API key in Setup."]
     assert standard == ["Ready · new sessions are Standard", ""]
+    [plan] = run(code, [{**ok, "config": {"profiles": {"private": {"provider": "tinfoil-plan"}}}, "start": "private",
+                         "provider_keys": {"private": {"signs_in": True}},
+                         "ready": {"private": False, "tee": False, "standard": True}}])
+    assert plan == ["Private sessions need you to sign in to Tinfoil",
+                    "Can't start yet: sign in to your Tinfoil plan under Settings (the Private tab)."]
     assert broken == ["The settings file has an error",
                       "Can't start yet: the settings file has an error, shown at the top of the window."]
 

@@ -131,7 +131,8 @@ def _describe(profile: Profile, model: str) -> str:
     tier = tier_of(profile, model)
     service = providers.service_at(providers.get(profile.provider).address(config.NANOGPT_BASE_URL, profile.base_url))
     if tier == "private" and service == "tinfoil":
-        return "Private: sealed on this computer to Tinfoil's attested router (preliminary)"
+        plan = ", on your plan" if providers.get(profile.provider).signs_in else ""
+        return f"Private: sealed on this computer to Tinfoil's attested router{plan} (preliminary)"
     if tier == "private":
         return "Private: sealed on this computer to an attested enclave"
     if tier == "tee" and service == "chutes":

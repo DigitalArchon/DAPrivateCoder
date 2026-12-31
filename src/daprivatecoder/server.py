@@ -222,6 +222,19 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
             await in_thread(manager.set_key, str(body.get("key") or ""), provider, profile)
         return await in_thread(manager.state)
 
+    async def tinfoil_plan(request, body):
+        do = body.get("do")
+        if do == "stop":
+            manager.plan_stop()
+            return {"ok": True}
+        if do == "sign-in":
+            await manager.plan_sign_in()
+        elif do == "sign-out":
+            await in_thread(manager.plan_sign_out)
+        else:
+            raise UserError("Say sign-in, sign-out or stop.")
+        return await in_thread(manager.state)
+
     async def install(request, body):
         await in_thread(manager.install_commands)
         return await in_thread(manager.state)
@@ -335,6 +348,7 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
         Route("/api/launch", launch, methods=["POST"]),
         Route("/api/state", api(state, own=False)),
         Route("/api/key", api(key), methods=["POST"]),
+        Route("/api/tinfoil-plan", api(tinfoil_plan), methods=["POST"]),
         Route("/api/commands", api(install), methods=["POST"]),
         Route("/api/editor", api(editor_switch), methods=["POST"]),
         Route("/api/folder", api(folder), methods=["POST"]),

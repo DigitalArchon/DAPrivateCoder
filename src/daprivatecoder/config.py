@@ -246,11 +246,12 @@ _NOTES = {
     "context": ("the conversation's size, in tokens, where Claude Code compacts it (summarises it, and goes on):\n"
                 "# 200000 (what it assumes for models it doesn't know), 400000 or 1000000 (what NanoGPT lists for these).\n"
                 "# Every request sends the whole conversation, so a bigger one costs more each time, even from the cache"),
-    "provider": ('"nanogpt", "chutes", "tinfoil", "openrouter", "anthropic" (Anthropic\'s own API: Claude Code\'s\n'
+    "provider": ('"nanogpt", "chutes", "tinfoil", "tinfoil-plan", "openrouter", "anthropic" (Anthropic\'s own API: Claude Code\'s\n'
                  '# requests go to it as they are), "custom" (any OpenAI-compatible endpoint: base_url, https unless it\n'
                  '# is on this computer or your network) or "custom-anthropic" (any Anthropic-compatible one, its\n'
                  "# base_url as Claude Code would be given it: requests go to it as they are). A private profile's is\n"
-                 '# nanogpt or tinfoil (every Tinfoil model end-to-end encrypted, preliminary), a TEE one\'s nanogpt or\n'
+                 '# nanogpt, tinfoil (every Tinfoil model end-to-end encrypted, preliminary) or tinfoil-plan (the same, paid by a\n'
+                 '# Tinfoil Pro or Ultra plan you sign in to in the window, with no API key), a TEE one\'s nanogpt or\n'
                  "# chutes (its -TEE models end-to-end encrypted to an attested instance: partial privacy, preliminary).\n"
                  "# Its API key is in your keyring, set in the window"),
     "web_search": """\
@@ -449,8 +450,9 @@ def _profile(name: str, table: dict, where: str, settings_url: str = NANOGPT_BAS
     if kind not in providers_mod.kinds_at(provider, address):
         allowed = providers_mod.for_kind(kind)
         owners = " or ".join(providers_mod.name(a) + ("'" if providers_mod.name(a).endswith("s") else "'s")
-                             for a in allowed)
-        raise ConfigError(f"{where}: a {kind} profile's models are {owners}, so its provider is {' or '.join(allowed)}.")
+                             for a in allowed if not providers_mod.get(a).signs_in)        # a plan's are Tinfoil's too
+        ids = " or ".join(filter(None, (", ".join(allowed[:-1]), allowed[-1])))
+        raise ConfigError(f"{where}: a {kind} profile's models are {owners}, so its provider is {ids}.")
     model = _text(table, "model", where)
     if not model:
         raise ConfigError(f"{where}: model is missing.")

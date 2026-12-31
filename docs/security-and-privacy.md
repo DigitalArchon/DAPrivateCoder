@@ -16,6 +16,7 @@ part; this says what each part does, and what it doesn't. To report a vulnerabil
 - [Three levels of privacy, and the move rule](#three-levels-of-privacy-and-the-move-rule)
 - [Private sessions](#private-sessions)
   - [On Tinfoil, directly (preliminary)](#on-tinfoil-directly-preliminary)
+  - [On a Tinfoil Pro or Ultra plan (preliminary)](#on-a-tinfoil-pro-or-ultra-plan-preliminary)
 - [TEE sessions](#tee-sessions)
   - [On Chutes (preliminary)](#on-chutes-preliminary)
   - [What is attested](#what-is-attested)
@@ -129,6 +130,14 @@ number of the app's (`/.well-known/tinfoil-attestation`), which carries its own 
 checked on this computer. Nothing else is asked for on this path: not Tinfoil's attestation service
 (atc.tinfoil.sh), GitHub, AMD, Intel or Sigstore's trust root, and no "latest release" is looked up.
 Tinfoil sees your account, the model, when, how much and what it costs, never what was said.
+
+**On a Pro or Ultra plan** (the provider "Tinfoil subscription") the same sealed requests go to
+Tinfoil's own proxy, run on this computer for the session, which adds your sign-in and passes them on
+([below](#on-a-tinfoil-pro-or-ultra-plan-preliminary)). That program makes connections of its own: to
+Tinfoil, for the sign-in, its choice of router and that router's attestation. It is downloaded from
+GitHub (`https://github.com/tinfoilsh/tinfoil-proxy`), only when you sign in and don't have it, and
+signing in opens Tinfoil's page in your browser. The list of models still comes from
+`inference.tinfoil.sh`, without a sign-in.
 
 ### Chutes (llm.chutes.ai, api.chutes.ai, claude.chutes.ai): sessions on Chutes (preliminary)
 
@@ -428,6 +437,33 @@ go through, reached directly, with your Tinfoil key. Built after SealedLore's, a
 What isn't proved here: that the router hands a request only to attested model enclaves (that is
 its published code, whose build the attestation checks). **Enclave checks** in the window can
 check Tinfoil's router now, without a key, as can `daprivatecoder check` for such a profile.
+
+### On a Tinfoil Pro or Ultra plan (preliminary)
+
+A private profile can also use a Tinfoil plan's allowance, with no API key. Tinfoil gives the
+allowance only to a sign-in through a program of its own, so the app runs **Tinfoil's proxy**
+(tinfoil-proxy, open source) for the sign-in, and for nothing else it would have to be trusted with:
+
+- **The proxy can't read a request.** Each is sealed on this computer before the proxy gets it, as on
+  Tinfoil directly, to the router's attested key. The proxy chooses the router, so the app asks for
+  that router's V3 document through the proxy, for its own fresh number, and verifies it itself: a
+  proxy that changed it would have to forge the hardware's signature. If the proxy moves to another
+  router, the request is refused and the new router is checked first.
+- **What the proxy is trusted with**: your sign-in, and the TLS connection to Tinfoil, which it pins
+  itself. It sees when and how much, and which router. The hop from the app to it is plain http on
+  `127.0.0.1` alone, carrying sealed text.
+- **Only the program the app was checked with.** Version 0.4.1, by its SHA-256: the published files
+  for both processors were rebuilt from the release's source and came out identical (Dec 31 2026).
+  Any other file, one you installed included, isn't run.
+- **The sign-in** is made in your browser and kept by the proxy in `~/.tinfoil/proxy_auth.json`,
+  readable by you alone, not in your keyring: that is the proxy's own way, and a proxy you run
+  yourself shares it. The app reads from it only whether it is a plan's or pays with API credits, and
+  refuses the second. Signing out revokes it at Tinfoil.
+- **Other programs could use your plan while a session runs.** The proxy listens on a port of this
+  computer and asks who is there of no one, so another program running here could send requests on
+  your plan. It couldn't read yours. The proxy ends with the session.
+- **Nothing falls back to API credits.** When the allowance is used up, the request is refused, with
+  the time it resets, and isn't tried again.
 
 ## TEE sessions
 
@@ -747,6 +783,8 @@ It can't prove that nothing else on the computer reports.
   settings name the script, and a copy of them from before is kept beside them
   (`*.daprivatecoder-backup`). From source, Tinfoil's V3 verifier in
   `~/.local/share/daprivatecoder/tinfoil-v3/`, where `tools/install_tinfoil_v3.py` puts it.
+- **For a Tinfoil plan**, once you sign in: Tinfoil's proxy, in
+  `~/.local/share/daprivatecoder/tinfoil-proxy/`, and its sign-in, in `~/.tinfoil/proxy_auth.json`.
 - **Your keyring**: your API keys, and an address typed with a password.
 - **Public records the private models' checks fetched**: Sigstore's library keeps its public trust
   root in its own folders (`~/.local/share/sigstore-python` and `~/.cache/sigstore-python`).

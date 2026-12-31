@@ -20,6 +20,7 @@ A private session can also run on **Tinfoil** directly, with your Tinfoil key: t
 attested router, checked with Tinfoil's V3 attestation on your computer, every request sealed
 post-quantum on your computer and sent straight to Tinfoil over a connection pinned to the
 enclave's attested key (preliminary; see [Tinfoil and Chutes](#tinfoil-and-chutes-preliminary)).
+With a Tinfoil Pro or Ultra plan, it can use the plan's allowance instead: you sign in, with no key.
 
 For convenience it also runs Claude Code on models with less privacy, and says so wherever you
 choose them: NanoGPT's TEE models, each enclave attested before anything is sent to it; Chutes'
@@ -219,6 +220,16 @@ Both are built after SealedLore's, and labelled preliminary.
   connection is pinned to the TLS key it proves, and each request is sealed (EHBP) post-quantum, to
   the router's attested ML-KEM-768 with X25519 key. Its list of models and its attestation need no
   key; **Enclave checks** can check it now, and say which key each request is sealed with.
+- **Tinfoil on your Pro or Ultra plan** (Settings → Private → Provider: Tinfoil subscription, then **Sign
+  in with Tinfoil**, or `daprivatecoder tinfoil-plan sign-in`): the same models, paid by the plan's
+  allowance instead of API credits. Tinfoil gives that only to a sign-in through a program of its
+  own, so the app uses [Tinfoil's proxy](https://github.com/tinfoilsh/tinfoil-proxy) for the
+  sign-in: it downloads version 0.4.1 from GitHub (about 33 MB) and keeps it only if its SHA-256 is
+  the one the app was checked with, or uses the same file where you installed it yourself. Choose
+  your plan in the browser: a sign-in that pays with API credits isn't used. Each request is still
+  sealed on your computer, to the router the app checks itself through the proxy, so the proxy
+  can't read it. When the allowance is used up, the session says when it resets; nothing is charged
+  to API credits. Signing out signs out a Tinfoil proxy of your own too: they share one sign-in.
 - **Chutes** (Settings → TEE → Provider: Chutes, and your Chutes key): its `-TEE` models are
   end-to-end encrypted to one Chutes instance, with **partial privacy**: each instance's Intel TDX
   quote, for a number of ours, must bind the key the request is sealed to (ML-KEM-768), NVIDIA must
@@ -407,6 +418,7 @@ session needs DA Private Coder open.
 | `daprivatecoder editor on\|off\|status [vscodium\|code] [--profile NAME\|usual]` | The switch for Claude Code in the editor; with `--profile`, how any folder not chosen runs |
 | `daprivatecoder editor folder PATH private\|tee\|standard\|usual` | How Claude Code in the editor runs in a folder (and the folders in it) |
 | `daprivatecoder key set\|clear\|status [--provider chutes\|tinfoil\|openrouter\|anthropic\|custom]` | An API key, in your keyring (GNOME Keyring or KWallet): NanoGPT's unless said |
+| `daprivatecoder tinfoil-plan sign-in\|sign-out\|status` | A Tinfoil Pro or Ultra plan's sign-in, for private sessions on it |
 | `daprivatecoder check [--profile NAME]` | Attest the enclaves (a TEE profile's models too); list the models, their prices, and any your profile uses that are gone |
 | `daprivatecoder log [-n N]` | The last requests and searches: model, sealed or not, tokens, cost |
 | `daprivatecoder status` | What is set up here |

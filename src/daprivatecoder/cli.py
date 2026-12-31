@@ -22,7 +22,7 @@ import secrets
 import sys
 from pathlib import Path
 
-from . import __version__, config
+from . import __version__, config, providers
 from .config import ConfigError, state_dir
 from .coredumps import no_core_dumps
 from .netpolicy import shown
@@ -79,7 +79,6 @@ def _claude(argv: list[str]) -> int:
 
 def _key(args) -> int:
     from . import creds
-    from . import providers
     provider, base_url = args.provider, ""
     spec = providers.get(provider)
     name = spec.name
@@ -225,6 +224,29 @@ def _editor(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------- a Tinfoil plan
+
+def _plan(args) -> int:
+    """A Tinfoil Pro or Ultra plan's sign-in, which Tinfoil's own proxy holds (tinfoil_helper.py)."""
+    from . import tinfoil_helper as helper
+    try:
+        if args.action == "sign-in":
+            if helper.found() is None:
+                print(f"Downloading Tinfoil's proxy {helper.VERSION} from GitHub (about 33 MB)...", flush=True)
+                helper.install()
+            print("Sign in, in your browser, and choose your Pro or Ultra plan (Ctrl+C stops)...", flush=True)
+            helper.login()
+        elif args.action == "sign-out":
+            helper.logout()
+    except helper.HelperError as e:
+        raise CliError(str(e)) from None
+    pays = helper.signed_in()
+    print({helper.PLAN: "Signed in to your Tinfoil plan.", helper.CREDITS: "Signed in, but it pays with API credits, not "
+           "your plan, so DA Private Coder doesn't use it: sign out, then in again, and choose your plan."}
+          .get(pays, "Not signed in to a Tinfoil plan."))
+    return 0 if pays == helper.PLAN or args.action != "sign-in" else 1
+
+
 # ---------------------------------------------------------------------- looking
 
 def _check_telemetry(args) -> int:
@@ -242,7 +264,7 @@ def _check_telemetry(args) -> int:
 
 
 def _status(args) -> int:
-    from . import creds, editor, launcher, providers
+    from . import creds, editor, launcher
     cfg = config.load()
     print(f"DA Private Coder {__version__}\nSettings: {cfg.path}\nNanoGPT: {shown(cfg.base_url)}")
     searches = {"zero-retention": "Linkup (keeps nothing)", "best": "Perplexity and Kagi (not zero retention)",
@@ -252,7 +274,8 @@ def _status(args) -> int:
             p.kind, f"standard, not private, on {config.PROVIDERS[p.provider]}")
         service = providers.service_at(cfg.provider_url(p))
         if service == "tinfoil":
-            kind = "private, end-to-end encrypted straight to Tinfoil (preliminary)"
+            kind = "private, end-to-end encrypted to Tinfoil" + (", on your Tinfoil plan" if providers.get(p.provider).signs_in
+                                                                 else ", straight to it") + " (preliminary)"
         elif service == "chutes":
             kind = ("TEE, end-to-end encrypted to attested Chutes instances, partial privacy (preliminary)"
                     if p.kind == "tee" else "standard on Chutes: its -TEE models end-to-end encrypted, the others not private")
@@ -281,7 +304,6 @@ def _check(args) -> int:
     from .llm import capabilities
     from .llm.client import is_tee
     from .llm.private_mode import Enclave, list_private_models, offered, offers_private_mode, relay_url
-    from . import providers
     cfg = config.load()
     profile = cfg.profile(args.profile)
     service = providers.service_at(cfg.provider_url(profile))
@@ -578,10 +600,13 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser("claude", help="start Claude Code on a profile: daprivatecoder claude [--profile NAME] [its arguments]")
     k = sub.add_parser("key", help="an API key, in your keyring: NanoGPT's, or a standard profile's provider's")
     k.add_argument("action", choices=("set", "clear", "status"))
-    k.add_argument("--provider", choices=tuple(config.PROVIDERS), default="nanogpt",
+    k.add_argument("--provider", choices=tuple(p.id for p in providers.PROVIDERS.values() if not p.signs_in), default="nanogpt",
                    help="whose key (default nanogpt; custom: the standard profile's own endpoint)")
     k.add_argument("--from-vibe-manager", action="store_true", help="set: copy the key DA Vibe Manager stored")
     k.set_defaults(func=_key)
+    t = sub.add_parser("tinfoil-plan", help="sign in to a Tinfoil Pro or Ultra plan, for private sessions on it")
+    t.add_argument("action", choices=("sign-in", "sign-out", "status"))
+    t.set_defaults(func=_plan)
     e = sub.add_parser("editor", help="the switch for Claude Code in VSCodium and VS Code")
     e.add_argument("action", choices=("on", "off", "status", "folder"))
     e.add_argument("which", nargs="?", help="on, off, status: only this editor (vscodium or code); folder: the folder")

@@ -464,6 +464,13 @@ def tinfoil_client(base_url: str, key: str, state) -> object:
     return TinfoilDirectClient(base_url, key, state)
 
 
+def tinfoil_plan_client(state) -> object:
+    """Tinfoil on a Pro or Ultra plan (llm/tinfoil_plan.py): sealed here as Tinfoil direct's, carried by Tinfoil's own
+    proxy, which adds the sign-in. No key is read or sent."""
+    from .llm.tinfoil_plan import TinfoilPlanClient
+    return TinfoilPlanClient(state)
+
+
 def chutes_client(base_url: str, key: str, key_origin: str, state, on_attested, client=None) -> object:
     """Chutes' end-to-end encryption (llm/chutes_client.py): a -TEE model's every request sealed to an attested
     Chutes instance, through api.chutes.ai."""
@@ -703,7 +710,7 @@ class Proxy:
                  provider_capabilities_loader: Callable[[], Awaitable[dict | None]] | None = None,
                  gate: Callable[[], str] | None = None, name_upstreams: Callable[[], bool] | None = None,
                  tinfoil: Callable[..., object] = tinfoil_client, chutes: Callable[..., object] = chutes_client,
-                 reply_gate: Callable[[], str] | None = None):
+                 reply_gate: Callable[[], str] | None = None, tinfoil_plan: Callable[..., object] = tinfoil_plan_client):
         """`base_url` and `key` are NanoGPT's (private and TEE models); a standard profile's provider
         is at `provider_url`, with `provider_key`. `gate` says why nothing may be sent now ("": it may;
         gate.py: DA Private Coder closed, the editor switched off). `name_upstreams` says whether to name
@@ -735,6 +742,8 @@ class Proxy:
         # the service its address is (providers.service_at): "tinfoil", "chutes", or "": what seals what (privacy_of)
         self.service = providers_mod.service_at(self.provider_url)
         self._tinfoil_client, self._chutes_client = tinfoil, chutes
+        self._plan_client = tinfoil_plan
+        self._helper = None                                  # Tinfoil's proxy, run for this session on a plan
         self._tinfoil_state = None                           # Tinfoil's attested router and listing, once needed
         self._chutes_state = None                            # Chutes' instances' attestations and nonces
         self._chutes_http: httpx.Client | None = None        # the blocking client Chutes' discovery goes by
@@ -789,9 +798,16 @@ class Proxy:
         """What every request to Tinfoil's address shares in a session: its attested router (attested again when
         old) with the prompt cache's secret, in memory only, and its keyless listing."""
         if self._tinfoil_state is None:
-            from .llm.tinfoil_direct import TinfoilState
-            self._tinfoil_state = TinfoilState(self.provider_url,
-                                               on_attested=lambda att: self._attested(att, service="tinfoil"))
+            def attested(att):
+                self._attested(att, service="tinfoil")
+            if self.spec.signs_in:
+                from .llm.tinfoil_plan import plan_state
+                from .tinfoil_helper import Helper
+                self._helper = Helper()
+                self._tinfoil_state = plan_state(self._helper, attested)
+            else:
+                from .llm.tinfoil_direct import TinfoilState
+                self._tinfoil_state = TinfoilState(self.provider_url, on_attested=attested)
         return self._tinfoil_state
 
     # ------------------------------------------------------------------ what is sent where
@@ -907,6 +923,8 @@ class Proxy:
         found = self.privacy(model)
         if found.service == privacy.NANOGPT_PRIVATE:
             return await self._private(model)
+        if found.service == privacy.TINFOIL and self.spec.signs_in:
+            return Opened(self._plan_client(self._tinfoil()))
         if found.service == privacy.TINFOIL:
             return Opened(self._tinfoil_client(self.provider_url, await self._key_for(self.provider), self._tinfoil()))
         if found.service == privacy.CHUTES:
@@ -986,6 +1004,8 @@ class Proxy:
                 await close()
         if self._chutes_http is not None:
             self._chutes_http.close()
+        if self._helper is not None:
+            await self._helper.close()
 
     async def capabilities(self, provider: str = "nanogpt") -> dict | None:
         """The provider's model list, loaded once: None when it lists none (another provider), {} when
@@ -1130,8 +1150,9 @@ class Proxy:
         task.add_done_callback(self._checks.discard)
 
     async def _priced(self, model: str, usage: dict, tier: str) -> dict:
-        """The usage with what it cost: the provider's own bill when it gives one, else the listed prices'."""
-        if "cost" not in usage:
+        """The usage with what it cost: the provider's own bill when it gives one, else the listed prices'.
+        On a plan none is made up: the plan pays, not the token."""
+        if "cost" not in usage and not (self.spec.signs_in and self.privacy(model).service == privacy.TINFOIL):
             caps = await self.capabilities(self._provider_of(model)) or {}
             estimate = capabilities.cost(capabilities.lookup(caps, model), usage,
                                          self.privacy(model).service == privacy.NANOGPT_PRIVATE)

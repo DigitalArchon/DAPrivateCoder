@@ -38,6 +38,7 @@ def test_the_window_offers_the_tables_providers_in_its_order_for_the_kinds_they_
         assert shown[pid]["label"] == spec.label and shown[pid]["name"] == spec.name, pid
         assert shown[pid]["kinds"] == list(spec.kinds), pid
         assert bool(shown[pid].get("own")) == spec.own_address, pid
+        assert bool(shown[pid].get("signsIn")) == spec.signs_in, pid
     assert list(config.PROVIDERS) == list(providers.PROVIDERS)
     assert cli._parser().parse_args(["key", "set", "--provider", "openrouter"]).provider == "openrouter"
 
@@ -45,15 +46,15 @@ def test_the_window_offers_the_tables_providers_in_its_order_for_the_kinds_they_
 def test_a_profile_takes_only_a_provider_that_serves_its_kind():
     """A private profile is NanoGPT's private/ models or Tinfoil's, a TEE one NanoGPT's TEE/ ones or Chutes' -TEE
     ones (the highest privacy, and partial)."""
-    assert providers.for_kind("private") == ["nanogpt", "tinfoil"]
+    assert providers.for_kind("private") == ["nanogpt", "tinfoil", "tinfoil-plan"]
     assert providers.for_kind("tee") == ["nanogpt", "chutes"]
     with pytest.raises(ConfigError, match="a private profile's models are NanoGPT's or Tinfoil's, so its provider is "
-                                          "nanogpt or tinfoil"):
+                                          "nanogpt, tinfoil or tinfoil-plan"):
         parse('[profiles.private]\nkind = "private"\nprovider = "openrouter"\nmodel = "private/x"\n')
     with pytest.raises(ConfigError, match="a tee profile's models are NanoGPT's or Chutes', so its provider is "
                                           "nanogpt or chutes"):
         parse('[profiles.tee]\nkind = "tee"\nprovider = "tinfoil"\nmodel = "TEE/x"\n')
-    assert set(providers.for_kind("standard")) == set(providers.PROVIDERS) - {"tinfoil"}
+    assert set(providers.for_kind("standard")) == set(providers.PROVIDERS) - {"tinfoil", "tinfoil-plan"}
 
 
 def test_a_key_for_a_provider_whose_address_is_fixed_goes_there_alone_whatever_is_stored_beside_it(ring):

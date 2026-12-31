@@ -57,6 +57,8 @@ class Provider:
     base_url: str = ""              # its own fixed address; "" for NanoGPT (the settings' base_url) and one of your own
     own_address: bool = False       # a provider of your own: the profile says its address (its base_url)
     key_optional: bool = False      # a server of your own may need no key: it says if it does
+    # signed in to, with no key: a Tinfoil plan, whose sign-in Tinfoil's own proxy holds (tinfoil_helper.py)
+    signs_in: bool = False
     kinds: tuple[str, ...] = ("standard",)      # the kinds of profile whose models it serves (config.KINDS)
     claude: str = ""                # where a Claude model goes as Claude Code wrote it, for an "openai" one: HERE, an
                                     # address of the provider's own, or "" (none)
@@ -103,6 +105,11 @@ PROVIDERS: dict[str, Provider] = {p.id: p for p in (
                                     "deepseek-ai/DeepSeek-V4.1-Flash-1017", "")}),
     Provider("tinfoil", "Tinfoil", "Tinfoil", base_url=TINFOIL_BASE_URL, kinds=("private",),
              key_hint="tinfoil.sh, API keys", key_origins=frozenset({TINFOIL_ORIGIN}),
+             defaults={"private": ("glm-5-3", "kimi-k3-1-pro", "deepseek-v4-1-flash", "deepseek-v4-1-flash")}),
+    # the same models at the same address, paid by a Pro or Ultra plan: sealed here, carried by Tinfoil's proxy, which
+    # adds the sign-in (llm/tinfoil_plan.py). It has no key, and never sends Tinfoil's
+    Provider("tinfoil-plan", "Tinfoil (your plan)", "Tinfoil subscription (Pro or Ultra)", base_url=TINFOIL_BASE_URL,
+             kinds=("private",), signs_in=True,
              defaults={"private": ("glm-5-3", "kimi-k3-1-pro", "deepseek-v4-1-flash", "deepseek-v4-1-flash")}),
     Provider("openrouter", "OpenRouter", "OpenRouter", base_url=OPENROUTER_BASE_URL, claude=HERE,
              key_hint="openrouter.ai/settings/keys", key_origins=frozenset({_origin(OPENROUTER_BASE_URL)})),

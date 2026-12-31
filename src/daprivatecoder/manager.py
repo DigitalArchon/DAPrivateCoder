@@ -14,7 +14,7 @@ import time
 from dataclasses import asdict, replace
 from pathlib import Path
 
-from . import __version__, commands, config, creds, editor, folders, gate, hostenv, launch, providers, shares, usagelog
+from . import __version__, commands, config, creds, editor, folders, gate, hostenv, launch, providers, shares, tinfoil_helper, usagelog
 from .config import ConfigError
 from .llm import capabilities, routes
 from .llm.client import is_tee
@@ -29,7 +29,7 @@ PROFILE_FIELDS = ("model", "opus_model", "fast_model", "vision_model", "reasonin
 SESSIONS = ("private", "tee", "standard")
 # the kind of session a provider chosen in Setup runs (setup_provider): Tinfoil's private sessions, Chutes' TEE ones
 # (its -TEE models, end-to-end encrypted), any other's standard ones; NanoGPT runs all three
-SETUP_KIND = {"tinfoil": "private", "chutes": "tee"}
+SETUP_KIND = {"tinfoil": "private", "tinfoil-plan": "private", "chutes": "tee"}
 THEMES = ("dark", "light", "system")
 RECENT = 8                                  # folders remembered for "Open Claude Code"
 MODELS_FOR = 10 * 60                        # the list of private models is read again after this
@@ -96,6 +96,12 @@ def _key_state(provider: str = "nanogpt", base_url: str = "") -> dict:
     to another machine on your network, what you said of that (creds.in_the_clear_state: "ask" until you answer;
     `clear_host` the machine's address as shown)."""
     out = {"provider": provider, "stored": False, "ending": "", "error": "", "in_the_clear": "", "clear_host": ""}
+    if providers.get(provider).signs_in:
+        # no key: a sign-in, `pays` what it pays with ("plan", "credits", or "" for none), and `program` whether
+        # Tinfoil's proxy is here (tinfoil_helper.py). Only the plan's lets a session start
+        pays, program = tinfoil_helper.signed_in(), _helper_here()
+        return {**out, "signs_in": True, "pays": pays, "program": program,
+                "stored": pays == tinfoil_helper.PLAN and program}
     try:
         stored = creds.get_key(provider, base_url, sending=False)
         out.update(stored=bool(stored), ending=stored[-4:] if stored else "")
@@ -105,6 +111,13 @@ def _key_state(provider: str = "nanogpt", base_url: str = "") -> dict:
     except creds.KeyringUnavailable as e:
         out["error"] = str(e)
     return out
+
+
+def _helper_here() -> bool:
+    try:
+        return tinfoil_helper.found() is not None
+    except tinfoil_helper.HelperError:
+        return False
 
 
 def prefs_path() -> Path:
@@ -147,6 +160,9 @@ class Manager:
         self._models: dict[tuple, tuple[float, list[dict]]] = {}
         self._writing = threading.RLock()          # _writes: one change of a file at a time
         self._stops: set[asyncio.Event] = set()    # each check under way's Stop (stop_checks)
+        # a Tinfoil plan's sign-in under way (plan_sign_in): what ends its thread, and what ends the wait for it
+        self._plan_stop: threading.Event | None = None
+        self._plan_stopped: asyncio.Event | None = None
         self.log = usagelog.UsageLog(config.state_dir() / "requests.log", "window")
 
     # ------------------------------------------------------------------ what there is
@@ -347,6 +363,9 @@ class Manager:
         spec = providers.PROVIDERS.get(provider)
         if spec is None:
             raise UserError(f"There's no provider called {provider!r}.")
+        if spec.signs_in:
+            raise UserError("A Tinfoil plan has no API key: sign in to it instead. To use a Tinfoil API key, choose "
+                            "Tinfoil as the provider.")
         if spec.base_url:
             return provider, spec.base_url
         cfg = config.load()
@@ -386,6 +405,49 @@ class Manager:
 
     def clear_key(self, provider: str = "nanogpt", profile: str = "standard") -> None:
         creds.delete_key(*self._provider_of(provider, profile))
+
+    # ------------------------------------------------------------------ a Tinfoil plan's sign-in
+
+    async def plan_sign_in(self) -> None:
+        """Sign in to a Tinfoil plan, in the user's browser, with Tinfoil's proxy, downloaded first if it isn't here
+        (tinfoil_helper.py). One at a time; plan_stop, or the call given up (the window closing), ends it at once: the
+        thread it leaves ends on its own."""
+        if self._plan_stop is not None:
+            raise UserError("A Tinfoil sign-in is under way already: finish it in your browser, or stop it.")
+        stop = self._plan_stop = threading.Event()
+        stopped = self._plan_stopped = asyncio.Event()
+
+        def work():
+            tinfoil_helper.install(stop)
+            return tinfoil_helper.login(stop)
+        task = asyncio.ensure_future(in_thread(work))
+        waiting = asyncio.ensure_future(stopped.wait())
+        try:
+            await asyncio.wait({task, waiting}, return_when=asyncio.FIRST_COMPLETED)
+            if not task.done():
+                raise UserError(tinfoil_helper.STOPPED)
+            task.result()
+        except tinfoil_helper.HelperError as e:
+            raise UserError(str(e)) from None
+        finally:
+            stop.set()
+            waiting.cancel()
+            # read whenever it ends, so that nothing is said of it later
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            self._plan_stop = self._plan_stopped = None
+
+    def plan_stop(self) -> None:
+        """Stop the sign-in under way (on the server's loop)."""
+        if self._plan_stop is not None:
+            self._plan_stop.set()
+            self._plan_stopped.set()
+
+    @staticmethod
+    def plan_sign_out() -> None:
+        try:
+            tinfoil_helper.logout()
+        except tinfoil_helper.HelperError as e:
+            raise UserError(str(e)) from None
 
     # ------------------------------------------------------------------ commands and the editor
 
