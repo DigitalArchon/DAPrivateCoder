@@ -159,7 +159,10 @@ code { font-family: var(--mono); font-size: 12.5px; background: var(--code); pad
 .section h3 .count { font-weight: 600; font-size: 11.5px; line-height: 17px; min-width: 17px; padding: 0 5px; text-align: center; border-radius: 9px;
   background: var(--panel-2); }
 .panel-body, #about, .recent { scrollbar-width: thin; }
-.panel-body { min-width: 0; }
+/* the scrollbar in the panel's own margin: WebKitGTK draws it over what is there, which was the text */
+.panel-body { min-width: 0; margin-right: -9px; padding-right: 9px; }
+.recent, #editor .folders { padding-right: 9px; }
+.nobr { white-space: nowrap; }
 .panel-body > .row + .row { margin-top: 6px; }
 #usage .panel-body { max-height: 340px; overflow: auto; }
 .grow { flex: 1; }
@@ -380,7 +383,7 @@ input[type=radio], input[type=checkbox] { accent-color: var(--private); width: 1
   #editor .check .detail { flex-basis: 110px; }
   /* short of room, the enclaves give way first, then what runs, and Start last; Setup before the proxy */
   .left > .running { flex: 1 3000 auto; min-height: 150px; }
-  .left > .verify { flex: 0 9000 auto; min-height: 100px; }
+  .left > .verify { flex: 0 9000 auto; min-height: 154px; }
   .left .attest .found { -webkit-line-clamp: 1; line-clamp: 1; }
   .side > .verify { flex: 1 1 auto; min-height: 100px; }
   .side > .proxy { flex: 0 1 auto; min-height: 120px; }
@@ -404,7 +407,7 @@ input[type=radio], input[type=checkbox] { accent-color: var(--private); width: 1
   #editor .other { padding-block: 2px; }
   .matrix > .name { padding-top: 4px; }
   .cell { padding-top: 1px; padding-bottom: 1px; }
-  .recent { max-height: 96px; }
+  .recent { max-height: 66px; }
 }
 /* a large screen: the folders and usage beside each other */
 @media (min-width: 2000px) {

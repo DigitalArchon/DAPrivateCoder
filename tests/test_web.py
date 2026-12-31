@@ -221,17 +221,38 @@ def test_a_sealed_request_and_an_attestation_say_which_suite_they_seal_with():
     assert older.startswith("Last checked 2026-12-01 10:00. A session on Tinfoil")
 
 
-def test_setup_asks_for_its_providers_key_alone_and_says_web_search_needs_nanogpts():
-    code = script("PROVIDERS", "providerSaid", "needsSetup", "setupWhat", "searchNeedsNanogpt") + """
-const test = (st) => st.what ? setupWhat(st.what) : st.search ? searchNeedsNanogpt() : needsSetup(st);"""
+KEY_USE = ("KINDS", "SESSIONS", "searchAccount", "searchKey", "joined", "keyUse")
+
+
+def test_setup_says_what_each_key_is_used_for_as_the_settings_are():
+    """It said web search needs NanoGPT's key with private sessions and their search on Tinfoil, its key in place (until
+    Dec 2026). And Tinfoil's key, the same one for its sessions and its search, was "For web search" alone."""
+    code = script(*KEY_USE, "nanogptFor") + """
+const st = (...kinds) => ({ config: { profiles: Object.fromEntries(SESSIONS.map((k, i) => [k, { provider: kinds[i][0], web_search: kinds[i][1] }])) } });
+const test = (kinds) => [keyUse(st(...kinds), "nanogpt"), keyUse(st(...kinds), "tinfoil"), nanogptFor(st(...kinds))];"""
+    nano, off = ["nanogpt", "zero-retention"], ["anthropic", "off"]
+    assert run(code, [
+        [nano, nano, ["nanogpt", "best"]], [["tinfoil", "tinfoil"], nano, off], [["tinfoil-plan", "tinfoil"], off, off],
+        [["tinfoil", "tinfoil"], ["chutes", "tinfoil"], ["anthropic", "best"]], [["tinfoil", "off"], nano, ["openrouter", "best"]]]) == [
+        ["Private, TEE and Standard sessions and their web search", "", "Needed for Private, TEE and Standard sessions and their web search."],
+        ["TEE sessions and their web search", "Private sessions and their web search", "Needed for TEE sessions and their web search."],
+        ["", "web search in Private sessions", "Optional: nothing in Settings uses it now."],
+        ["web search in Standard sessions", "Private sessions, and web search in Private and TEE sessions",
+         "Needed for web search in Standard sessions."],
+        ["TEE sessions, and web search in TEE and Standard sessions", "Private sessions",
+         "Needed for TEE sessions, and web search in TEE and Standard sessions."]]
+    assert run(code, [[["tinfoil-plan", "zero-retention"], ["chutes", "best"], ["anthropic", "best"]]])[0][0] == "web search"
+
+
+def test_setup_asks_for_its_providers_key_alone():
+    code = script("PROVIDERS", "providerSaid", "needsSetup", "setupWhat") + """
+const test = (st) => st.what ? setupWhat(st.what) : needsSetup(st);"""
     base = {"config_error": "", "claude": {"path": "/usr/bin/claude"}, "key": {"stored": False}}
     assert run(code, [{**base, "setup_ready": True}, {**base, "setup_ready": False}, base,
                       {**base, "key": {"stored": True}}]) == [False, True, True, False]
-    tinfoil, chutes, anthropic, own, search = run(code, [{"what": w} for w in ("tinfoil", "chutes", "anthropic", "custom")]
-                                                  + [{"search": True}])
+    tinfoil, chutes, anthropic, own = run(code, [{"what": w} for w in ("tinfoil", "chutes", "anthropic", "custom")])
     assert "end-to-end encrypted straight to Tinfoil" in tinfoil and "partial privacy" in chutes
     assert "Standard sessions run on Anthropic, not private" in anthropic and "Only if your provider needs a key" in own
-    assert "without one, sessions start with web search off" in search
 
 
 def test_setup_stays_where_the_window_opened_it():
@@ -412,7 +433,7 @@ def test_setup_says_what_it_set_and_what_still_runs_elsewhere():
     """Setup's provider saved: the kind it set lists its new provider's models (the list before was shown, Tinfoil's
     models "no longer listed" among NanoGPT's), and NanoGPT chosen says which kinds still run on another provider,
     where "NanoGPT is set up" alone read as if every kind were back on it (until Nov 2026)."""
-    code = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "providerName", "SETUP_KINDS", "setupDone") + """
+    code = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "providerName", "SETUP_KINDS", "joined", "setupDone") + """
 const S = { hosts: { x: 1 }, models: { private: [{ id: "private/glm-5-3" }], standard: [] } };
 const asked = [];
 const loadModels = (kind, fresh) => asked.push([kind, fresh]);
@@ -436,8 +457,8 @@ def test_setups_own_provider_address_is_saved_by_enter_and_then_put_away():
     """Setup's address of a provider of your own, once saved, stayed with its Save, and a second Save sent no provider
     ("There's no provider called ''"); Enter in the field did nothing (until Nov 2026)."""
     code = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "keyName", "SETUP_KINDS", "needsSetup", "setupWhat",
-                  "searchKey", "searchesOnTinfoil", "searchNeedsNanogpt", "tinfoilSearchRow", "check", "keyControls", "panel",
-                  "setupSection") + """
+                  "searchAccount", "searchKey", "joined", "keyUse", "keyRow", "serviceOf", "searchesOnTinfoil", "nanogptFor",
+                  "tinfoilSearchRow", "check", "keyControls", "panel", "setupSection") + """
 const h = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, value: (attrs || {}).value, children: children.flat(),
   querySelector: () => ({ append: () => {} }) });
 const S = { drafts: { setupUrl: "https://my.example/v1" }, replacing: "", setupOwn: "custom" };
@@ -452,6 +473,7 @@ const find = (node, tag) => node && typeof node === "object" ? (node.tag === tag
   : node.children.map((c) => find(c, tag)).find(Boolean)) : null;
 const st = { config_error: "", claude: { path: "/usr/bin/claude" }, setup_ready: false, setup: "nanogpt",
   key: { stored: false }, editors: [] };
+S.state = st;
 const test = async () => {
   const field = find(setupSection(st), "input");
   field.attrs.onkeydown({ key: "Enter" });
@@ -467,11 +489,11 @@ const test = async () => {
 
 def test_web_search_on_tinfoil_asks_for_its_key_in_setup_and_says_what_is_missing():
     """Its key is Tinfoil's, whatever the sessions run on: a Tinfoil plan's sign-in isn't one."""
-    code = SETTINGS + KINDS_SHOWN + script("searchesOnTinfoil", "tinfoilSearchRow", "check") + """
+    code = SETTINGS + KINDS_SHOWN + script("searchesOnTinfoil", "tinfoilSearchRow", "keyRow", "check") + """
 const key = (stored) => ({ stored, ending: stored ? "4b1d" : "" });
 const test = () => {
   const st = (more, web_search) => state(more, { private: { provider: "tinfoil-plan", web_search } });
-  const seen = (s) => [text(tinfoilSearchRow(s)), cells(modelsSection(s), "web_search")[0]];
+  const seen = (s) => [text(tinfoilSearchRow(S.state = s)), cells(modelsSection(s), "web_search")[0]];
   const drawn = modelsSection(st({ tinfoil_key: key(true) }, "tinfoil"));
   return [seen(st({ tinfoil_key: key(false) }, "zero-retention")), seen(st({ tinfoil_key: key(false) }, "tinfoil")),
     seen(st({ tinfoil_key: key(true), key: key(false) }, "tinfoil")), seen(st({ tinfoil_key: key(true), key: key(false) }, "best")),
@@ -479,10 +501,33 @@ const test = () => {
 };"""
     elsewhere, missing, there, nano = (r := node(code))[:4]
     assert elsewhere[0] == "" and "Off until" not in elsewhere[1]
-    assert "signing in to a plan doesn't cover" in missing[0] and missing[1].endswith("Off until Setup has a Tinfoil key")
-    assert "For web search. Ending 4b1d" in there[0] and "Off until" not in there[1]       # NanoGPT's isn't needed for it
+    assert "Needed for web search in Private sessions: a plan's sign-in doesn't cover searches" in missing[0] and missing[1].endswith("Off until Setup has a Tinfoil key")
+    assert "For web search in Private sessions. Ending 4b1d" in there[0] and "Off until" not in there[1]       # NanoGPT's isn't needed for it
     assert nano[1].endswith("Off until Setup has a NanoGPT key")
-    assert r[4] == [["tinfoil", "Tinfoil (encrypted, keeps nothing)"]]
+    assert r[4] == [["tinfoil", "Tinfoil and Exa (encrypted, ~$0.05 each)"]]
+
+
+def test_removing_a_key_says_first_what_stops():
+    """Tinfoil's one key runs its sessions and its search: removed from the row of either, both stopped, unsaid (until
+    Dec 2026)."""
+    code = script(*KEY_USE, "keyControls") + TREE + """
+const S = { drafts: {}, replacing: "", state: { config: { profiles: { private: { provider: "tinfoil", web_search: "tinfoil" } } } } };
+const sent = [], later = [];
+const act = (method, path, body) => { sent.push(body); return Promise.resolve(false); };
+const setTimeout = (fn) => later.push(fn);
+const test = () => ["search", "provider"].map((slot) => {
+  const keys = keyControls(slot, { stored: true, ending: "1234" }, slot === "search" ? "tinfoil" : "anthropic", "It", "Stored.");
+  const [remove, stops] = [keys.controls[1], keys.extra[1]], seen = [];
+  stops.classList.toggle = (name, on) => seen.push(on);
+  sent.length = 0;
+  remove.attrs.onclick();
+  const before = sent.length;
+  later.splice(0).forEach((fn) => fn());
+  return [text(stops), stops.attrs.class.includes("hidden"), before, seen];
+});"""
+    shared, unused = node(code)
+    assert shared == ["This key is used for Private sessions and their web search: without it, that stops working.", True, 0, [False, True]]
+    assert unused[3] == [True, True]                        # nothing to say of a key nothing uses
 
 
 def test_a_helper_that_cant_see_images_is_said_in_the_open():
@@ -569,7 +614,7 @@ const chosen = (select) => select.children.filter((o) => o.attrs.selected).map((
 # the settings of the three kinds, drawn (modelsSection), over what a test puts in S and the state
 SETTINGS = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "keyName", "serviceOf", "SEALED_KINDS", "kindOn", "chipOf", "onPlan", "providerName",
                   "leadOf", "shortModel", "warningSaid", "readers", "tabs", "panel", "about", "aboutKind", "listSaid", "providersFor", "keyControls",
-                  "ROLES", "CONTEXTS", "asksList", "ROWS", "SEARCH_CHOICES", "searchKey", "LEVELS", "providerCells", "kindSettings", "modelsSection") + TREE + """
+                  "ROLES", "CONTEXTS", "asksList", "ROWS", "SEARCH_CHOICES", "searchAccount", "searchKey", "joined", "keyUse", "LEVELS", "providerCells", "kindSettings", "modelsSection") + TREE + """
 const modelLabel = (m) => m.id, act = () => Promise.resolve(true), render = () => {}, loadModels = () => {}, inTheClear = () => null;
 """
 
@@ -639,7 +684,7 @@ def test_a_key_stored_or_removed_asks_again_for_the_lists_of_models_that_failed(
     text = APP_JS.read_text(encoding="utf-8")
     start = re.search(r"^function startSection\(.*?^}$", text, re.M | re.S).group(0)
     assert "wantModels(kind);" in start
-    code = script("listsAgain", "wantModels", "keyControls") + TREE + """
+    code = script("listsAgain", "wantModels", *KEY_USE, "keyControls") + TREE + """
 const S = { drafts: { "key:k": "sk-ant-123" }, replacing: "", modelsLoading: {},
   models: { standard: [], private: [{ id: "private/glm-5-3" }], tee: [] },
   modelsError: { standard: "Anthropic's list of models needs your Anthropic API key", private: "", tee: "" } };

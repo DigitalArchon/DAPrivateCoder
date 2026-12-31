@@ -223,7 +223,8 @@ never goes to a Claude model: Anthropic's API takes only its own thinking.
 A model that sees images (Kimi K3.1 Pro, DeepSeek V4.1 Flash) gets them as they are. Only one that
 doesn't (GLM-5.3) has them described, by the **Images** model, also a private one. It is the same on
 every provider, by the provider's own list of what its models can do; a model newer than the list
-the session has is looked up again first.
+the session has is looked up again first, and while the list can't be read, nothing is sent and Claude
+Code asks again.
 
 ## Tinfoil and Chutes (preliminary)
 
@@ -410,13 +411,14 @@ each kind of session**, sets it for each kind:
 | Choice | Who reads the query | What they keep | Key |
 |---|---|---|---|
 | Linkup (the default for Private and TEE) | NanoGPT and Linkup | Nothing: zero data retention. It finds less. | NanoGPT |
-| Tinfoil | Exa, which isn't told who asked | Nothing: zero data retention, by Tinfoil's documentation | Tinfoil |
+| Tinfoil and Exa (about $0.05 each) | Exa, which isn't told who asked | Nothing: zero data retention, by Tinfoil's documentation | Tinfoil |
 | Perplexity and Kagi | NanoGPT, and Perplexity (to learn things) or Kagi (to find sites) | Up to their own policies: not zero data retention. The best results. | NanoGPT |
 | Off | — | — | — |
 
-Without that key stored, a session starts with web search off, and says so.
+Without that key stored, a session starts with web search off, and says so. A session keeps the choice
+it started with; a change in the settings is for new ones.
 
-**Tinfoil** is the most private of them. Each query is end-to-end encrypted to Tinfoil's own search
+**Tinfoil and Exa** is the most private of them. Each query is end-to-end encrypted to Tinfoil's own search
 server, an enclave checked on this computer before anything goes to it, so Tinfoil can't read it
 either: it sees your account, when you searched and what it cost. The enclave takes out what looks
 like personal details, then asks Exa. It needs a Tinfoil **API key**, added in **Setup** once a kind

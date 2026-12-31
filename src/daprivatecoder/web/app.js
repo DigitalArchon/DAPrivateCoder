@@ -299,7 +299,7 @@ function leadOf(st, kind) {
 // a model as a kind's own lists show it: without "private/" or "TEE/" there, where every model is one
 const shortModel = (m, kind) => kind === "private" ? m.replace(/^private\//, "") : kind === "tee" ? m.replace(/^TEE\//i, "") : m;
 const EFFORTS = { low: "Low", medium: "Medium", high: "High", max: "Max" };
-const SEARCHES = { "zero-retention": "Linkup (keeps nothing)", tinfoil: "Tinfoil (encrypted)", best: "Perplexity and Kagi", off: "off" };
+const SEARCHES = { "zero-retention": "Linkup (keeps nothing)", tinfoil: "Tinfoil and Exa (encrypted)", best: "Perplexity and Kagi", off: "off" };
 
 // what a session of `kind` runs, in one line: its provider, its models, its effort and web search
 function kindSummary(st, kind) {
@@ -545,6 +545,30 @@ function check(done, what, detail, ...actions) {
 // the Replace field open across renders (S.replacing)
 // `profile`: the tab a provider's box is on, whose address the key is for (a provider of your own's: each kind of
 // session may have its own server); the standard one's when not said
+// What a provider's API key is used for, as the settings are now, in words ("" for nothing): the kinds of session that run
+// there, and those whose web search is made with it. One key may be both: Tinfoil's, for its models and its search
+function keyUse(st, provider) {
+  const profiles = (st && st.config && st.config.profiles) || {};
+  const kinds = SESSIONS.filter((k) => profiles[k]);
+  const labels = (of) => kinds.filter((k) => of(profiles[k])).map((k) => KINDS[k].label);
+  const sessions = labels((p) => p.provider === provider);
+  const searches = labels((p) => p.web_search !== "off" && searchAccount(p.web_search) === provider);
+  const run = sessions.length ? `${joined(sessions)} sessions` : "";
+  if (!searches.length) return run;
+  if (run && joined(sessions) === joined(searches)) return `${run} and their web search`;
+  return `${run ? `${run}, and ` : ""}web search${searches.length === kinds.length ? "" : ` in ${joined(searches)} sessions`}`;
+}
+const joined = (names) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names[0] || "");
+
+// Setup's row for a key: what it is for and its end, or `missing`, with its controls (keyControls)
+function keyRow(ok, name, state, keys, missing, ...more) {
+  const use = keyUse(S.state, state.provider);
+  const row = check(ok, name, keys.stored ? `${use ? `For ${use}.` : "Nothing in Settings uses it now."} Ending ${state.ending}`
+    : state.error || missing, ...keys.controls, ...more);
+  row.querySelector(".body").append(...keys.extra);
+  return row;
+}
+
 function keyControls(slot, state, provider, label, said, profile) {
   const draft = `key:${slot}`;
   const saveKey = () => act("POST", "/api/key", { key: keyInput.value, provider, profile }, said)
@@ -553,9 +577,12 @@ function keyControls(slot, state, provider, label, said, profile) {
     value: S.drafts[draft] || "", oninput: (e) => { S.drafts[draft] = e.target.value; },
     onkeydown: (e) => { if (e.key === "Enter") saveKey(); } });
   const saveButton = h("button", { class: "primary small", onclick: saveKey }, "Save");
-  if (!state.stored) return { stored: false, controls: [keyInput, saveButton], extra: null };
+  if (!state.stored) return { stored: false, controls: [keyInput, saveButton], extra: [] };
   const replacing = h("div", { class: `row${S.replacing === slot ? "" : " hidden"}` }, keyInput, saveButton);
-  // removing takes a second click: a slip would stop every session until the key is pasted again
+  // removing takes a second click: a slip would stop every session until the key is pasted again. What it stops is said
+  // before that one: Tinfoil's key may be its sessions' and their search's, and was removed from the row of either
+  const use = keyUse(S.state, provider);
+  const stops = h("div", { class: "small warn-text hidden" }, `This key is used for ${use}: without it, that stops working.`);
   const remove = h("button", { class: "small ghost", onclick: () => {
     if (remove.dataset.sure) {
       act("POST", "/api/key", { clear: true, provider, profile }, "The key was removed from your keyring.")
@@ -563,7 +590,8 @@ function keyControls(slot, state, provider, label, said, profile) {
     }
     else {
       remove.dataset.sure = "1"; remove.textContent = "Click again to remove it";
-      setTimeout(() => { delete remove.dataset.sure; remove.textContent = "Remove"; }, 4000);
+      stops.classList.toggle("hidden", !use);
+      setTimeout(() => { delete remove.dataset.sure; remove.textContent = "Remove"; stops.classList.toggle("hidden", true); }, use ? 8000 : 4000);
     }
   } }, "Remove");
   const replace = h("button", { class: "small", onclick: () => {
@@ -571,7 +599,7 @@ function keyControls(slot, state, provider, label, said, profile) {
     replacing.classList.toggle("hidden", S.replacing !== slot);
     if (S.replacing === slot) keyInput.focus();
   } }, "Replace");
-  return { stored: true, controls: [replace, remove], extra: replacing };
+  return { stored: true, controls: [replace, remove], extra: [replacing, stops] };
 }
 
 // ------------------------------------------------------------------ Tinfoil's proxy
@@ -742,22 +770,22 @@ function setupWhat(provider, kind) {
 
 // A web search needs its own key, whatever the session's provider: Tinfoil's for Tinfoil's search, NanoGPT's for the others
 // (providers.py search_account). Without it, sessions start with web search off
-const searchKey = (st, mode) => (mode === "tinfoil" ? st.tinfoil_key : st.key) || { stored: false };
+const searchAccount = (mode) => (mode === "tinfoil" ? "tinfoil" : "nanogpt");
+const searchKey = (st, mode) => (searchAccount(mode) === "tinfoil" ? st.tinfoil_key : st.key) || { stored: false };
 const searchesOnTinfoil = (st) => Object.values((st.config && st.config.profiles) || {}).some((p) => p.web_search === "tinfoil");
-function searchNeedsNanogpt() {
-  return "Web search goes through NanoGPT, so it needs a NanoGPT API key: without one, sessions start with web search off. "
-    + "(Settings has a search on Tinfoil too, with a Tinfoil key.)";
+// Why Setup asks for NanoGPT's key, where there is none: what in the settings needs it now, which may be nothing (private
+// sessions and their search on Tinfoil, say: until Dec 2026 it said that web search needed it all the same)
+function nanogptFor(st) {
+  const use = keyUse(st, "nanogpt");
+  return use ? `Needed for ${use}.` : "Optional: nothing in Settings uses it now.";
 }
 // Setup's row for Tinfoil's key, once a kind of session searches there. The key is the one Tinfoil's own sessions use
 function tinfoilSearchRow(st) {
   if (!searchesOnTinfoil(st)) return null;
   const k = searchKey(st, "tinfoil");
   const keys = keyControls("search:tinfoil", k, "tinfoil", "Tinfoil", "The key is stored in your keyring. New sessions can search with Tinfoil.");
-  const row = check(k.stored, "Tinfoil API key", k.stored ? `For web search. Ending ${k.ending}`
-    : k.error || "For web search on Tinfoil, which signing in to a plan doesn't cover. Make one at tinfoil.sh: Pro and Ultra include "
-      + "API credits each month for it.", ...keys.controls);
-  if (keys.extra) row.querySelector(".body").append(keys.extra);
-  return row;
+  return keyRow(k.stored, "Tinfoil API key", { ...k, provider: "tinfoil" }, keys, `Needed for ${keyUse(st, "tinfoil")}: a plan's sign-in doesn't `
+    + "cover searches. Make one at tinfoil.sh (Pro and Ultra include API credits each month).");
 }
 
 function setupSection(st) {
@@ -766,11 +794,9 @@ function setupSection(st) {
   // and NanoGPT's sessions use, and what isn't a provider's. Setup's Provider is for the first start only
   if (!needsSetup(st) && !S.setupOwn) {
     const nano = keyControls("nanogpt", k, "nanogpt", "NanoGPT", "The key is stored in your keyring.");
-    const keyRow = check(nano.stored || "optional", "NanoGPT API key",
-      nano.stored ? `Ending ${k.ending}`
-        : k.error || `${searchNeedsNanogpt()} Sessions on NanoGPT need it too.`, ...nano.controls);
-    if (nano.extra) keyRow.querySelector(".body").append(nano.extra);
-    return panel("setup", "Setup", keyRow, tinfoilSearchRow(st), ...setupRest(st));
+    const rows = [keyRow(nano.stored || "optional", "NanoGPT API key", { ...k, provider: "nanogpt" }, nano, nanogptFor(st)), tinfoilSearchRow(st)];
+    // the one private sessions are on first, as in Enclave checks
+    return panel("setup", "Setup", ...(serviceOf(st, "private") === "tinfoil" ? rows.reverse() : rows), ...setupRest(st));
   }
   const chosen = st.setup || "nanogpt";
   const pickRow = h("div", { class: "model-row" }, h("label", {}, "Provider"),
@@ -799,34 +825,28 @@ function setupSection(st) {
     rows.push(h("div", { class: "model-row" }, h("label", {}, "Address"), h("div", { class: "row" }, url,
       h("button", { class: "small primary", onclick: go }, "Save"))));
   }
-  let keyRow;
   if (chosen === "nanogpt" || S.setupOwn) {
     const nano = keyControls("nanogpt", k, "nanogpt", "NanoGPT", "The key is stored in your keyring.");
-    keyRow = check(nano.stored, "NanoGPT API key",
-      nano.stored ? `Stored in your keyring (ending ${k.ending}).` : k.error || setupWhat("nanogpt"),
-      ...nano.controls,
+    rows.push(keyRow(nano.stored, "NanoGPT API key", { ...k, provider: "nanogpt" }, nano, setupWhat("nanogpt"),
       !nano.stored && k.vibe_manager ? h("button", { class: "small", onclick: () => act("POST", "/api/key", { from: "vibe-manager" },
-        "DA Vibe Manager's key is now stored for DA Private Coder too.") }, "Use DA Vibe Manager's key") : null);
-    if (nano.extra) keyRow.querySelector(".body").append(nano.extra);
+        "DA Vibe Manager's key is now stored for DA Private Coder too.") }, "Use DA Vibe Manager's key") : null));
   } else {
     const sk = st.setup_key || { stored: false };
     const own = Boolean(PROVIDERS[chosen].own);
     if (PROVIDERS[chosen].signsIn) rows.push(h("p", { class: "lead" }, setupWhat(chosen, st.setup_kind), " ", aboutProxy()), ...proxyRows(st, true));
     else {
       const keys = keyControls(`setup:${chosen}`, sk, chosen, keyName(chosen), "The key is stored in your keyring.");
-      const row = check(sk.stored || (own ? "optional" : false), `${own ? "Your provider's" : providerSaid(chosen)} API key`,
-        sk.stored ? `Stored in your keyring (ending ${sk.ending}).` : sk.error || setupWhat(chosen, st.setup_kind), ...keys.controls);
-      if (keys.extra) row.querySelector(".body").append(keys.extra);
-      rows.push(row);
+      rows.push(keyRow(sk.stored || (own ? "optional" : false), `${own ? "Your provider's" : providerSaid(chosen)} API key`,
+        { ...sk, provider: chosen }, keys, setupWhat(chosen, st.setup_kind)));
     }
-    // NanoGPT's key, for web search alone here: optional, and said so
+    // NanoGPT's key, for what isn't on the provider chosen here (web search, the other kinds): optional, and said so
     const nano = keyControls("nanogpt", k, "nanogpt", "NanoGPT", "The key is stored in your keyring. Web search can be used.");
-    const searchRow = check(nano.stored || "optional", "NanoGPT API key, for web search",
-      nano.stored ? `Stored in your keyring (ending ${k.ending}).` : searchNeedsNanogpt(), ...nano.controls);
-    if (nano.extra) searchRow.querySelector(".body").append(nano.extra);
-    keyRow = searchRow;
+    const nanogpt = keyRow(nano.stored || "optional", "NanoGPT API key", { ...k, provider: "nanogpt" }, nano, nanogptFor(st)
+      + (serviceOf(st, "private") === "tinfoil" && !searchesOnTinfoil(st) ? " Settings has a search on Tinfoil too, with a Tinfoil API key." : ""));
+    rows.push(...(chosen === "tinfoil" ? [nanogpt] : [tinfoilSearchRow(st), nanogpt]));
+    return panel("setup", "Setup", ...rows, ...setupRest(st));
   }
-  return panel("setup", "Setup", ...rows, keyRow, chosen === "tinfoil" ? null : tinfoilSearchRow(st), ...setupRest(st));
+  return panel("setup", "Setup", ...rows, tinfoilSearchRow(st), ...setupRest(st));
 }
 
 // What Setup's provider, once saved, did: the kind it set runs on it, and that kind's list of models is its provider's
@@ -845,8 +865,7 @@ function setupDone(st, provider) {
   const elsewhere = SESSIONS.filter((k) => profiles[k] && profiles[k].provider !== "nanogpt")
     .map((k, i) => `${KINDS[k].label} sessions ${i ? "" : "still run "}on ${providerName(st, k)}`);
   if (!elsewhere.length) return "NanoGPT is set up.";
-  const said = elsewhere.length > 1 ? `${elsewhere.slice(0, -1).join(", ")} and ${elsewhere[elsewhere.length - 1]}` : elsewhere[0];
-  return `NanoGPT is set up. ${said}: change that in Settings.`;
+  return `NanoGPT is set up. ${joined(elsewhere)}: change that in Settings.`;
 }
 
 // Setup's rows that aren't a key: Claude Code, the terminal commands, an editor not found, and where the app's files are
@@ -1101,14 +1120,14 @@ const ROWS = [
     + "blocked. Whichever you choose, a search company reads each search.",
     "Linkup, through NanoGPT, doesn't store searches (zero data retention), and a search never falls back to another provider. "
     + "Fewer results. NanoGPT can read each search too.",
-    "Tinfoil: each search is encrypted to Tinfoil's verified search server, so Tinfoil can't read it. The server asks Exa, a search "
+    "Tinfoil and Exa: each search is encrypted to Tinfoil's verified search server, so Tinfoil can't read it. The server asks Exa, a search "
     + "company, which reads the search but isn't told who asked, and keeps nothing (zero data retention). Needs a Tinfoil API key, "
     + "and costs about $0.05 a search.",
     "Perplexity (answers) and Kagi (finding sites), through NanoGPT, give the best results. Not zero data retention: NanoGPT and the search "
     + "provider can read each search, and the provider keeps it under its own policy.",
     "With web search off, Claude Code can still fetch a page if you give it the address."],
 ];
-const SEARCH_CHOICES = [["zero-retention", "Linkup (keeps nothing)"], ["tinfoil", "Tinfoil (encrypted, keeps nothing)"], ["best", "Perplexity and Kagi (may keep searches)"], ["off", "Off"]];
+const SEARCH_CHOICES = [["zero-retention", "Linkup (keeps nothing)"], ["tinfoil", "Tinfoil and Exa (encrypted, ~$0.05 each)"], ["best", "Perplexity and Kagi (may keep searches)"], ["off", "Off"]];
 const LEVELS = [["low", "Low (fastest)"], ["medium", "Medium"], ["high", "High (slow)"], ["max", "Max (slowest)"]];
 
 // one kind's settings, by row (ROWS), and `notes`: what is wrong with them, or not private in them, said in the open
@@ -1536,8 +1555,8 @@ function verifySection(st) {
         h("span", { class: `chip ${!found ? "" : found.error || expired ? "bad" : "ok"}` }, status), " ",
         ...(!found ? [unchecked] : [
           found.enclave ? h("bdi", { class: "mono" }, found.enclave, " · ") : null,
-          (found.t || "").slice(0, 16).replace("T", " "),
-          found.expires_at ? ` · ${expired ? "expired" : "expires"} ${found.expires_at.slice(0, 16).replace("T", " ")} UTC` : "",
+          h("span", { class: "nobr" }, (found.t || "").slice(0, 16).replace("T", " ")),
+          found.expires_at ? [" · ", h("span", { class: "nobr" }, `${expired ? "expired" : "expires"} ${found.expires_at.slice(0, 16).replace("T", " ")} UTC`)] : "",
           found.error ? " · " + found.error : ""])),
       found?.summary ? h("div", { class: "small found" }, found.summary) : null,
       found?.key_sha256 ? h("div", { class: "fingerprint", title: `The enclave's key fingerprint (SHA-256): ${found.key_sha256}` },
