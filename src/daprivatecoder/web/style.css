@@ -313,10 +313,11 @@ table.usage th { text-align: left; font-weight: 600; color: var(--muted); paddin
 table.usage th:nth-child(n + 4) { text-align: right; }
 table.usage td { padding: 2px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 table.usage .chip { display: inline-block; white-space: normal; max-width: 170px; }
-table.usage td:nth-child(3) { min-width: 150px; }
+table.usage td:nth-child(3) { min-width: 134px; }
 #usage { container: usage / inline-size; }
 .compact-model { display: none; }
-@container usage (max-width: 625px) {
+/* the tokens go behind the model's name only where there is no room for them: not at the window's own size */
+@container usage (max-width: 555px) {
   table.usage .tokens, table.usage .wide-model { display: none; }
   table.usage .compact-model { display: block; white-space: normal; overflow-wrap: anywhere; }
   .compact-model summary { cursor: pointer; }
@@ -362,7 +363,8 @@ input[type=radio], input[type=checkbox] { accent-color: var(--private); width: 1
   #editor .panel-body { display: flex; flex-direction: column; }
   #editor .panel-body > * { flex: none; }
   #editor .panel-body > .folders { flex: 1 1 auto; min-height: 38px; overflow-y: auto; scrollbar-width: thin; }
-  .mid > .editor { flex: 1 1 auto; min-height: 220px; }
+  /* as tall as its list, no more: the rest is Usage's */
+  .mid > .editor { flex: 0 1 auto; min-height: 220px; }
   #editor .check { padding: 2px 0; }
   #editor .panel-body > .other { border-top: 1px solid var(--border); }
   #editor .check .body { gap: 2px 6px; }

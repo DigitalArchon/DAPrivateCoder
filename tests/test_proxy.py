@@ -720,6 +720,7 @@ class Refusing(FakePrivate):
         error, partway = self.error, self.partway
 
         async def go():
+            await proxy_mod._dispatch()                 # as the real client's transport does with the request in hand
             if partway:
                 yield "open", None
                 yield "text", "Half an answer"

@@ -27,6 +27,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 from . import config
@@ -453,6 +455,31 @@ def live_sessions() -> list[tuple[int, Path]]:
         if proxy_alive(pid):
             found.append((pid, path))
     return found
+
+
+class Activity:
+    """How many of a session's requests are under way and how many wait, kept in its file for the window: the latest
+    counts, by a thread of its own and `seconds` apart at least. Each write goes to the disk (config.write_private),
+    which a busy one takes a while over, and every reply passes through the thread that counts (limits.Line)."""
+
+    def __init__(self, path: Path, session: dict, seconds: float = 0.5):
+        self._path, self._session, self._seconds = path, session, seconds
+        self._counts: dict = {}
+        self._new = threading.Event()
+        threading.Thread(target=self._keep, daemon=True, name="session-activity").start()
+
+    def told(self, active: int, waiting: int) -> None:
+        self._counts = {"active": active, "waiting": waiting}
+        self._new.set()
+
+    def _keep(self) -> None:
+        while self._new.wait() and self._path.exists():         # its file goes with the session
+            self._new.clear()
+            try:
+                config.write_private(self._path, json.dumps({**self._session, **self._counts}))
+            except OSError:
+                pass                                            # the window shows the counts it had
+            time.sleep(self._seconds)
 
 
 def write_settings(args: list[str], pid: int) -> list[str]:

@@ -611,31 +611,73 @@ async def test_restart_while_verifying_discards_the_old_check_even_on_the_same_p
     second = asyncio.create_task(router.current())
     await asyncio.sleep(0)
     release.set()
-    with pytest.raises(PrivateModeError, match="changed"):
-        await first
     current = await second
-    assert current.hpke_public_key == "2" and await router.current() is current
+    # the request that was waiting goes on with the new run's router: neither fails, and the old check is told nowhere
+    assert await first is current and current.hpke_public_key == "2" and await router.current() is current
     assert calls == ["http://127.0.0.1:9", helper.now.url] and len(published) == 1
 
 
-async def test_restart_after_verification_but_before_dispatch_never_hands_off_the_request():
-    helper = Runs()
-    state = tinfoil_plan.plan_state(helper)
-    state.enclave, _ = enclave(helper=helper)
+async def sent_through(helper, factory):
+    """A request on the plan, as a session sends it: its answer, what was verified, and the log's line of it."""
+    p, _ = make(ON_PLAN, provider_url=providers.TINFOIL_BASE_URL, provider_caps=TINFOIL_CAPS)
+    p.line.limits = lambda: None                            # a 429 goes back to Claude Code, not to the queue
+    records = []
+    p._record = lambda kind, **fields: records.append({"kind": kind, **fields})
+    state = p._tinfoil()
+    verified = []
+
+    def verify(url, secret):
+        verified.append(helper.now.since)
+        return Verified(hpke_public_key=f"run {helper.now.since}", enclave="router-0.tinfoil.sh", tls_public_key="t", attestation=None)
 
     async def known():
         return None
-
-    def restart(*_):
-        helper.now = Running(helper.now.url, 2)
-        return httpx.MockTransport(lambda request: pytest.fail("no request to a different proxy run"))
-
+    state.enclave = tinfoil_plan.PlanEnclave(helper, verify=verify, signed_in=lambda: PLAN)
     state.listing.known = known
-    client = tinfoil_plan.TinfoilPlanClient(state, transport_factory=restart)
-    with pytest.raises(PrivateModeError, match="changed"):
-        async for _ in client.stream("glm-5-3", [{"role": "user", "content": "hi"}]):
-            pass
-    assert not client.dispatched
+    p._plan_client = lambda state: _with_check(tinfoil_plan.TinfoilPlanClient(state, transport_factory=factory))
+    r = await call(p, "POST", "/v1/messages", message("glm-5-3"))
+    await p.aclose()
+    return r, verified, [x for x in records if x["kind"] == "request"][-1]
+
+
+def _with_check(client):
+    from daprivatecoder import proxy
+    client.before_send = proxy._dispatch
+    return client
+
+
+async def test_a_proxy_started_again_just_before_the_request_goes_is_verified_and_gets_it():
+    """Never handed to a run whose router wasn't verified, and no error to Claude Code either: it wouldn't ask again."""
+    helper, sent = Runs(), []
+
+    def factory(key, route):
+        if len(sent) == 0 and helper.now.since == 1:
+            helper.now = Running(helper.now.url, 2)
+        return httpx.MockTransport(lambda request: sent.append(key) or httpx.Response(
+            429, json={"error": {"message": "Too many requests"}}))
+    r, verified, logged = await sent_through(helper, factory)
+    assert sent == ["run 2"] and verified == [1, 2] and r.status_code == 429 and manager._sent(logged) == "sealed"
+
+
+async def test_claude_code_asks_again_while_the_window_starts_the_proxy_again():
+    r, verified, logged = await sent_through(Runs(why=HelperError("Tinfoil's proxy isn't running.")), None)
+    assert r.status_code == 502 and "x-should-retry" not in r.headers and not verified and manager._sent(logged) == ""
+    r, _, _ = await sent_through(Runs(why=ProxyOff("Tinfoil's proxy is stopped.")), None)
+    assert r.status_code == 400 and r.headers["x-should-retry"] == "false"          # the user's Stop: not asked again
+
+
+async def test_a_proxy_that_keeps_starting_again_is_given_up_and_asked_for_later():
+    helper = Runs()
+
+    def verify(url, secret):
+        helper.now = Running(helper.now.url, helper.now.since + 1)
+        return Verified(hpke_public_key="k", enclave="router-0.tinfoil.sh", tls_public_key="t", attestation=None)
+    failed = []
+    router = tinfoil_plan.PlanEnclave(helper, verify=verify, signed_in=lambda: PLAN, on_failed=failed.append)
+    with pytest.raises(PrivateModeError, match="keeps starting again.*Nothing was sent") as e:
+        await router.current()
+    assert helper.now.since == 1 + tinfoil_plan.RUNS_CHECKED and failed == [e.value]
+    assert upstream_refusal("glm-5-3", e.value, "tinfoil-plan").retry
 
 
 async def test_plan_refused_here_is_not_logged_as_sent(tmp_path):
@@ -840,3 +882,107 @@ async def test_failed_automatic_recheck_supersedes_the_success_for_that_run(wind
         await router.current(fresh=True)
     assert m.last_attestation("tinfoil-plan", helper.now.since)["error"] == "recheck failed"
     await p.aclose()
+
+
+def running_on_the_plan(window):
+    m = window.state.manager
+    signs(PLAN)
+    m.save_profile("private", {"provider": "tinfoil-plan"})
+    m.proxy_follow()
+    assert runs(window)
+    return m
+
+
+def test_a_settings_file_half_edited_stops_no_proxy(window):
+    m = running_on_the_plan(window)
+    url, path = m.proxy.state()["url"], config.load().path
+    whole = path.read_text()
+    path.write_text(whole + "\n[profiles.private\n")
+    m.proxy_follow()
+    assert m.proxy.state()["run"] == RUNNING and answers(url)
+    path.write_text(whole)
+
+
+def test_a_button_waits_for_the_windows_own_look_and_not_for_a_sign_in(window, monkeypatch):
+    m = running_on_the_plan(window)
+    looking, go = threading.Event(), threading.Event()
+
+    def slow():
+        looking.set()
+        assert go.wait(5)
+        return PLAN
+    monkeypatch.setattr(tinfoil_helper, "signed_in", slow)
+    look = threading.Thread(target=m.proxy_follow)
+    look.start()
+    assert looking.wait(3)
+    stop = threading.Thread(target=m.proxy_stop)
+    stop.start()
+    go.set()
+    stop.join(5), look.join(5)
+    assert m.proxy.state()["run"] == OFF and m.prefs()["tinfoil_proxy"] is False
+    m._step_stop = threading.Event()                        # a sign-in under way: its Cancel is what ends it
+    with m._proxy_lock, pytest.raises(manager.UserError, match="busy"):
+        began = time.monotonic()
+        m.proxy_stop()
+    assert time.monotonic() - began < manager.PROXY_WAIT_SECONDS
+    m._step_stop = None
+
+
+@pytest.mark.parametrize("window_looks", [True, False])
+def test_what_a_killed_window_left_is_cleared_and_holds_up_no_sign_out(window, window_looks, monkeypatch):
+    m = window.state.manager
+    signs(PLAN)
+    config.made(tinfoil_helper.shared_path().parent)
+    config.write_private(tinfoil_helper.shared_path(), json.dumps({"run": RUNNING, "port": 3301, "why": "", "since": 5}))
+    if window_looks:
+        m.proxy_follow()                                    # nothing here is on the plan: it isn't to run
+        assert tinfoil_helper.shared()["run"] == OFF
+        return
+    monkeypatch.setattr("daprivatecoder.gate.window_open", lambda: True)
+    out = threading.Thread(target=tinfoil_helper.logout)
+    out.start()
+    assert until(lambda: m.proxy_follow() or not out.is_alive(), 5)
+    assert not tinfoil_helper.signed_in()
+
+
+def test_signing_out_waits_a_moment_for_the_windows_look_at_the_sign_in(program):
+    signs(PLAN)
+    held, go = threading.Event(), threading.Event()
+
+    def look():
+        with tinfoil_helper.sign_in_lock():
+            held.set()
+            go.wait(5)
+    looking = threading.Thread(target=look)
+    looking.start()
+    assert held.wait(3)
+    threading.Timer(0.1, go.set).start()
+    tinfoil_helper.logout()
+    looking.join(5)
+    assert not tinfoil_helper.signed_in()
+
+
+def test_the_counts_for_the_window_are_written_by_a_thread_of_their_own(tmp_path, monkeypatch):
+    """Each write waits for the disk; the thread that tells them passes every reply on."""
+    from daprivatecoder.launcher import Activity
+    path, wrote, disk = tmp_path / "session-1.json", [], threading.Event()
+    path.write_text("{}")
+    real = config.write_private
+
+    def busy(to, body):
+        assert disk.wait(5)
+        real(to, body)
+        wrote.append((threading.current_thread(), json.loads(body)))
+    monkeypatch.setattr(config, "write_private", busy)
+    activity = Activity(path, {"provider": "tinfoil-plan"}, seconds=0.01)
+    began = time.monotonic()
+    for n in range(50):
+        activity.told(n, 0)
+    assert time.monotonic() - began < 1 and not wrote        # the disk hasn't answered yet, and nothing waited for it
+    disk.set()
+    assert until(lambda: wrote and wrote[-1][1] == {"provider": "tinfoil-plan", "active": 49, "waiting": 0}, 5)
+    assert len(wrote) <= 3 and all(t is not threading.current_thread() for t, _ in wrote)
+    path.unlink()                                           # the session ended: its file isn't made anew
+    activity.told(0, 0)
+    time.sleep(0.05)
+    assert not path.exists()

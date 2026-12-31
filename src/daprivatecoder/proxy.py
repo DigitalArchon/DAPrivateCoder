@@ -470,13 +470,24 @@ def _error_text(raw: bytes) -> str:
 # shared, and several calls can be in flight on the same event loop.
 _disconnected = ContextVar("disconnected", default=None)
 _permission = ContextVar("permission", default=None)
+# a list that says, once it isn't empty, that what the request says was handed on to be sent (_dispatch): until then a
+# request that failed, whatever its privacy was to be, went nowhere (its attestation failed, say)
+_handed = ContextVar("handed", default=None)
+
+
+async def _allowed():
+    """Raises Refused when the request may not be sent after all."""
+    check = _permission.get()
+    if check is not None:
+        await check()
 
 
 async def _dispatch(_request=None):
     """Right before handing off the body, even on a retry inside a provider SDK."""
-    check = _permission.get()
-    if check is not None:
-        await check()
+    await _allowed()
+    handed = _handed.get()
+    if handed is not None:
+        handed.append(True)
 
 
 class _CheckedTransport(httpx.AsyncBaseTransport):
@@ -503,7 +514,7 @@ class OpenedPrivateClient(PrivateModeClient):
         super().__init__(*args, **kwargs)
 
     async def _preflight(self, model, body_bytes):
-        await _dispatch()
+        await _allowed()                    # the model's name and a size: nothing of what the request says yet
         return await super()._preflight(model, body_bytes)
 
     def stream(self, *args, **kwargs):
@@ -1406,6 +1417,7 @@ class Proxy:
             rec.update(ref=secrets.token_hex(6), reply="checking")    # its check comes later, as the chat's
         ended: dict = {}
         turn = self._turn(model, gone=_disconnected.get())
+        handed: list = []
 
         async def asked(params: dict) -> str:
             nonlocal started
@@ -1414,11 +1426,12 @@ class Proxy:
                 started = time.monotonic()
                 try:
                     await self._before_send(model)
-                    token = _permission.set(lambda: self._before_send(model))
+                    token, noting = _permission.set(lambda: self._before_send(model)), _handed.set(handed)
                     try:
                         text = await client.complete(model, messages, params=params, **exact)
                     finally:
                         _permission.reset(token)
+                        _handed.reset(noting)
                     break
                 except Exception as e:
                     refused = rate_refused(e)
@@ -1440,7 +1453,7 @@ class Proxy:
                 text = await asked(with_effort({}, instead))
         except Exception as e:
             self._record("vision", model=model, tier=tier, status=502, error=shown_error(e)[:300],
-                         dispatched=getattr(client, "dispatched", not isinstance(e, Refused)), **self._service_field(model))
+                         dispatched=bool(handed), **self._service_field(model))
             raise
         usage = getattr(client, "last_usage", None)
         sealed = self.privacy(model).sealed
@@ -1634,13 +1647,12 @@ class Proxy:
             # its reply's check comes later, as a line of its own naming this one (the window marks the request)
             rec.update(ref=secrets.token_hex(6), reply="checking")
         ended: dict = {}                                    # the provider's whole reply, once its stream has ended
+        handed: list = []
 
         async def done(stats: dict, status: int, **extra) -> None:
             usage = stats.get("usage")
-            if hasattr(client, "dispatched"):
-                rec["dispatched"] = client.dispatched
-                if not client.dispatched:
-                    rec["sealed"] = False
+            if status != 200 and not handed and not usage:      # failed here first: Usage doesn't call it sent
+                rec.update(dispatched=False, sealed=False)
             self._record("request", **as_sent(rec, ended), **waited_field(turn), **(sealing_of(client) if rec["sealed"] else {}),
                          status=status, seconds=round(time.monotonic() - started, 2), **extra,
                          **({"usage": await self._priced(model, openai_usage(usage), tier)} if usage else {}))
@@ -1654,8 +1666,12 @@ class Proxy:
                 if where in self._no_reasoning_back and handed_back(messages):
                     messages = without_reasoning(messages)
                     rec["reasoning_back"] = False
-                events = await answered(self._stream(client, model, messages, tools, params, rec, where,
-                                                     exact=check is not None, ended=ended))
+                noting = _handed.set(handed)
+                try:
+                    events = await answered(self._stream(client, model, messages, tools, params, rec, where,
+                                                         exact=check is not None, ended=ended))
+                finally:
+                    _handed.reset(noting)
                 break
             except Refused:
                 raise

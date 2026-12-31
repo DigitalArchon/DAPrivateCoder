@@ -40,6 +40,7 @@ from .tinfoil_direct import TinfoilDirectClient, TinfoilState
 PLACEHOLDER = "tinfoil"
 ROUTER = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)*\.tinfoil\.sh")
 SIGN_IN_SECONDS = 5
+RUNS_CHECKED = 3            # a proxy that starts again while its router is being verified: this many runs of it at most
 WHERE = "in DA Private Coder's window (Tinfoil proxy)"
 NOT_SIGNED_IN = f"You aren't signed in to your Tinfoil plan, so nothing was sent. Sign in {WHERE}."
 PAYS_CREDITS = ("Tinfoil's proxy is signed in with API credits, not your Pro or Ultra plan, so nothing was sent or "
@@ -126,7 +127,7 @@ class PlanEnclave(Enclave):
         try:
             pays = await asyncio.wait_for(asyncio.to_thread(self._signed_in), SIGN_IN_SECONDS)
         except TimeoutError:
-            raise PrivateModeError("Tinfoil's sign-in couldn't be read in time; nothing was sent") from None
+            raise PrivateModeError("Whether you are signed in to Tinfoil couldn't be read in time. Nothing was sent.") from None
         if pays != PLAN:
             raise refused(PAYS_CREDITS if pays == CREDITS else NOT_SIGNED_IN)
         try:
@@ -134,44 +135,51 @@ class PlanEnclave(Enclave):
         except ProxyOff as e:
             raise refused(f"{e} Nothing was sent.") from e
         except HelperError as e:
-            raise PrivateModeError(f"{e} Nothing was sent.") from e
+            # the window is starting it again by itself: a failure that passes (503), so Claude Code asks again
+            raise PrivateModeError(f"{e} Nothing was sent.", 503) from e
 
     async def current(self, fresh: bool = False) -> Verified:
-        # Keep selection, verification and publication under the same lock. The helper
-        # can restart while the blocking verifier is working, even on the same port.
+        """The router of the proxy that runs now, as attested through it. Finding the proxy, verifying its router and
+        keeping the result are one step (`_selection`): the proxy can start again meanwhile, at the same port too, and
+        what was found of its last run, or failed because that run ended, says nothing of this one, which is verified
+        in its turn."""
+        await self._where()                     # a proxy that is starting is waited for by every request at once
         async with self._selection:
-            at = await self._where()
-            if at != self._running:
-                self.invalidate()
-                self._running = at
-            previous = self._verified
-            try:
-                checked = await super().current(fresh)
-                if checked is previous and not fresh:
-                    return checked
-                await self.confirm(at, checked)
-            except PrivateModeError as e:
-                if self._failed:
-                    self._failed(e)
-                raise
-            if self._report:
+            for last in (False,) * (RUNS_CHECKED - 1) + (True,):
+                at = await self._where()
+                if at != self._running:
+                    self.invalidate()
+                    self._running = at
+                previous, checked, failed = self._verified, None, None
                 try:
-                    self._report(checked.attestation)
-                except Exception:
-                    pass  # a failed log write cannot change the verification
-            return checked
+                    checked = await super().current(fresh)
+                except PrivateModeError as e:
+                    failed = e
+                if checked is not None and checked is previous and not fresh:
+                    return checked
+                if await self._where() != at:
+                    self.invalidate()
+                    if not last:
+                        continue
+                    failed = PrivateModeError("Tinfoil's proxy keeps starting again, so its router couldn't be verified. "
+                                              "Nothing was sent.", 503)
+                if failed is not None:
+                    self._tell(self._failed, failed)
+                    raise failed
+                self._tell(self._report, checked.attestation)
+                return checked
 
-    async def confirm(self, run: Running, checked: Verified, before_send=None) -> None:
-        try:
-            now = await self._where()
-        except BaseException:
-            self.invalidate(checked)
-            raise
-        if before_send:
-            await before_send()
-        if run != now or run != self._running or checked is not self._verified:
-            self.invalidate(checked)
-            raise PrivateModeError("Tinfoil's proxy changed during verification. Nothing was sent. Try again.")
+    @staticmethod
+    def _tell(whom, what) -> None:
+        if whom:
+            try:
+                whom(what)
+            except Exception:  # noqa: BLE001 - only its report
+                pass
+
+    async def holds(self, run: Running, checked: Verified) -> bool:
+        """Whether `checked` is still the router of the proxy that runs now, `run`."""
+        return await self._where() == run == self._running and checked is self._verified
 
     @property
     def since(self) -> int:
@@ -218,16 +226,19 @@ def in_words(error: PrivateModeError) -> PrivateModeError:
 
 
 class _ForRun(httpx.AsyncBaseTransport):
-    """Only hand off a request to the proxy run whose router was checked."""
+    """Hands a request only to the run of the proxy whose router was verified for it. Another by now: the router is
+    verified again and the request sealed to it anew, once, as after a refused seal (TinfoilDirectClient.stream)."""
 
     def __init__(self, client, run: Running, verified: Verified, inner: httpx.AsyncBaseTransport):
         self.client, self.run, self.verified, self.inner = client, run, verified, inner
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        await self.client.enclave.confirm(self.run, self.verified, self.client.before_send)
-        if request.url != httpx.URL(self.run.url + "/v1/chat/completions"):
-            raise PrivateModeError("Tinfoil's proxy address changed. Nothing was sent.")
-        self.client.dispatched = True
+        if not await self.client.enclave.holds(self.run, self.verified) \
+                or request.url != httpx.URL(self.run.url + "/v1/chat/completions"):
+            from ehbp import KeyConfigMismatchError
+            raise KeyConfigMismatchError("Tinfoil's proxy was started again")
+        if self.client.before_send:
+            await self.client.before_send()                 # last: whether it may be sent at all
         return await self.inner.handle_async_request(request)
 
     async def aclose(self) -> None:
@@ -238,17 +249,9 @@ class TinfoilPlanClient(TinfoilDirectClient):
     """TinfoilDirectClient, each sealed request sent to the window's proxy with the placeholder for a key."""
 
     def __init__(self, state: TinfoilState, base_url: str = TINFOIL_BASE_URL, *, transport_factory=_SealedToHelper):
-        def guarded(key, route):
-            # The direct client constructs the transport synchronously after
-            # current(), once per attempt (including a retry on key rotation).
-            checked = self.enclave._verified
-            run = self.enclave._running
-            if run is None or checked is None or checked.hpke_public_key != key:
-                raise PrivateModeError("Tinfoil's router check is no longer current. Nothing was sent.")
-            return _ForRun(self, run, checked, transport_factory(key, route))
-
-        super().__init__(base_url, PLACEHOLDER, state, transport_factory=guarded)
-        self.dispatched = False
+        # made right after `current` said which key to seal to, with nothing awaited between: what is kept then is that
+        super().__init__(base_url, PLACEHOLDER, state, transport_factory=lambda key, route: _ForRun(
+            self, self.enclave._running, self.enclave._verified, transport_factory(key, route)))
         self.before_send = None
 
     @property

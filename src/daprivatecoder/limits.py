@@ -173,10 +173,7 @@ class Line:
 
     def changed(self) -> None:
         if self.on_activity:
-            try:
-                self.on_activity(self.active, len(self.waiting))
-            except OSError:
-                pass  # a dashboard update must never cost a request its turn
+            self.on_activity(self.active, len(self.waiting))
 
     def turn(self, first: bool = False, gone: Callable[[], Awaitable[bool]] | None = None) -> Turn:
         return Turn(self, first, gone)

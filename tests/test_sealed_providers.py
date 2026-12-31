@@ -373,3 +373,31 @@ async def test_auto_modes_checks_and_the_effort_hold_on_tinfoil_chutes_and_openr
         assert sent["reasoning_effort"] == run, body
     assert len(fake.calls if way == "sealed" else plain.calls) == 3
     assert not (plain.calls if way == "sealed" else fake.calls)
+
+
+@pytest.mark.parametrize("provider, url, kind, model", [
+    ("tinfoil", providers.TINFOIL_BASE_URL, "private", "glm-5-3"), ("chutes", "https://llm.chutes.ai/v1", "tee", "x/y-TEE")])
+async def test_a_request_that_failed_before_it_was_sent_isnt_shown_as_sent(tmp_path, provider, url, kind, model):
+    from daprivatecoder import proxy
+    from daprivatecoder.llm.private_mode import PrivateModeError
+    from daprivatecoder.manager import _sent
+    from daprivatecoder.usagelog import UsageLog, read
+
+    class Fails(FakeSealed):
+        def stream(self, *args, **kwargs):
+            async def go():
+                if self.sends:
+                    await proxy._dispatch()
+                raise PrivateModeError("the enclave couldn't be attested; nothing was sent")
+                yield
+            return go()
+    for sends, shown in ((False, ""), (True, "sealed" if kind == "private" else "chutes")):
+        fake = Fails()
+        fake.sends = sends
+        p, _, _ = sealed_proxy(Profile(kind, kind, model, model, model, "", "low", provider=provider), url, fake=fake,
+                               caps={model: {"vision": False, "tools": True}})
+        p.log = UsageLog(tmp_path / str(sends), "s1")
+        assert (await call(p, "POST", "/v1/messages", message(model))).status_code == 502
+        [line] = [r for r in read(tmp_path / str(sends)) if r["kind"] == "request"]
+        assert _sent(line) == shown and line["sealed"] is sends
+        await p.aclose()

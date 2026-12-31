@@ -80,10 +80,16 @@ STOP_TIMEOUT = "Tinfoil's proxy is still stopping. Its local port may still be o
 SIGN_IN_PAGE = re.compile(r"https://dash\.tinfoil\.sh/\S+")
 
 STOPPED = "Stopped, as you asked."
+# signing out waits this long for the window's look at the sign-in, which takes a moment every few seconds
+LOCK_SECONDS = 1
 
 
 class HelperError(Exception):
     """Why Tinfoil's proxy couldn't be had, signed in or run, said as it is."""
+
+
+class SignInChanging(HelperError):
+    """Someone is signing in or out now (sign_in_lock)."""
 
 
 class ProxyOff(HelperError):
@@ -298,10 +304,15 @@ def sign_in_lock(*, signing_out: bool = False):
     except OSError as e:
         raise HelperError("The Tinfoil sign-in lock couldn't be opened.") from e
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_NB | (fcntl.LOCK_EX if signing_out else fcntl.LOCK_SH))
-        except OSError as e:
-            raise HelperError("Tinfoil's sign-in is changing. Try again when it finishes.") from e
+        until = time.monotonic() + (LOCK_SECONDS if signing_out else 0)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_NB | (fcntl.LOCK_EX if signing_out else fcntl.LOCK_SH))
+                break
+            except OSError as e:
+                if time.monotonic() >= until:
+                    raise SignInChanging("Tinfoil's sign-in is changing. Try again when it finishes.") from e
+                time.sleep(0.02)
         yield
     finally:
         os.close(fd)

@@ -571,10 +571,7 @@ def _serve(args) -> int:
             "models": [profile.model, profile.opus_model, profile.fast_model], "began_on": args.began_on}
         config.write_private(about, json.dumps(session))
         if p.spec.signs_in:
-            def activity(active, waiting):
-                session.update(active=active, waiting=waiting)
-                config.write_private(about, json.dumps(session))
-            p.line.on_activity = activity
+            p.line.on_activity = launcher.Activity(about, session).told
 
     def gone() -> None:
         settings.unlink(missing_ok=True)

@@ -39,6 +39,10 @@ MODELS_FOR = 10 * 60                        # the list of private models is read
 SHOWN = 40                                  # requests shown in Usage
 # a change waits this long at most for the one before it (_writes): nothing that can wait longer is done under it
 WRITE_WAIT_SECONDS = 15
+# a button of the Tinfoil proxy panel waits this long at most for the window's own look at the proxy (proxy_follow)
+PROXY_WAIT_SECONDS = 3
+PROXY_LOOK_SECONDS = 3
+PROXY_BUSY = "Tinfoil's proxy is busy. Finish or cancel the current action first."
 # a check in Enclave checks is given this long in all, as a session's attestation of a TEE model is (llm/tee.py's
 # ATTEMPT_SECONDS and one request's TIMEOUT_SECONDS), and can be stopped meanwhile (stop_checks)
 CHECK_SECONDS = 210
@@ -491,24 +495,31 @@ class Manager:
 
     @contextmanager
     def _proxy_action(self):
-        if not self._proxy_lock.acquire(blocking=False):
-            raise UserError("Tinfoil's proxy is busy. Finish or cancel the current action first.")
+        """One change of the proxy at a time. Not on the server's loop: a look under way (proxy_follow) is waited for;
+        a download or a sign-in isn't."""
+        if not self._proxy_lock.acquire(timeout=0 if self._step_stop is not None else PROXY_WAIT_SECONDS):
+            raise UserError(PROXY_BUSY)
         try:
             yield
         finally:
             self._proxy_lock.release()
 
     async def _proxy_step(self, name: str, work) -> None:
-        with self._proxy_action():
+        until = time.monotonic() + PROXY_WAIT_SECONDS
+        while self._step_stop is not None or not self._proxy_lock.acquire(blocking=False):
+            if self._step_stop is not None or time.monotonic() >= until:
+                raise UserError(PROXY_BUSY)
+            await asyncio.sleep(0.05)
+        try:
             await self._set_up_proxy(name, work)
+        finally:
+            self._proxy_lock.release()
         await in_thread(self.proxy_follow)
 
     async def _set_up_proxy(self, name: str, work) -> None:
         """Do `work` (blocking, on a thread; given the event that ends it) as the one step of the proxy's setting up
         under way. proxy_cancel, or the call given up (the window closing), ends it at once: the thread it leaves ends
         on its own."""
-        if self._step_stop is not None:
-            raise UserError("Tinfoil's proxy is being set up already: finish that first, or cancel it.")
         stop = self._step_stop = threading.Event()
         stopped = self._step_stopped = asyncio.Event()
         self._step = {"step": name, "got": 0, "page": ""}
@@ -602,37 +613,47 @@ class Manager:
             finally:
                 self._stop_proxy()
 
+    def _proxy_needed(self) -> bool:
+        """Whether the proxy is to run: a profile is on a Tinfoil plan, or a session that runs still is, whatever its
+        profile is on now; the user hasn't stopped it; and the sign-in is the plan's."""
+        return (any(providers.get(p.provider).signs_in for p in config.load().profiles.values()) or bool(self._plan_sessions())) \
+            and self.prefs()["tinfoil_proxy"] and tinfoil_helper.signed_in() == tinfoil_helper.PLAN
+
     def proxy_follow(self) -> None:
-        """Follow both future profiles and sessions that retain their launch route."""
+        """Run the proxy where it is needed, and end it where it isn't any more: as the window opens, after each change
+        that may have made it so, and every few seconds (watch_proxy). Never while the user's own Start, Stop, sign-in
+        or sign-out is under way."""
         if not self._proxy_lock.acquire(blocking=False):
-            return  # never race a stop, setup step or sign-out
+            return
         try:
             state = self.proxy.state()["run"]
             if state == tinfoil_helper.STOPPING:
                 return
             try:
                 with tinfoil_helper.sign_in_lock():
-                    on_plan = any(providers.get(p.provider).signs_in for p in config.load().profiles.values())
-                    needed = on_plan or bool(self._plan_sessions())
-                    if needed and self.prefs()["tinfoil_proxy"] and tinfoil_helper.signed_in() == tinfoil_helper.PLAN:
+                    if self._proxy_needed():
                         if state == tinfoil_helper.OFF and tinfoil_helper.found() is not None:
                             self.proxy.start()
                         return
+            except tinfoil_helper.SignInChanging:
+                pass                                # the command's sign-out, which waits for the proxy to end
             except (ConfigError, tinfoil_helper.HelperError):
-                # The CLI may be signing out. Without a usable configuration
-                # or a readable sign-in there is no reason to keep listening.
-                pass
-            if state != tinfoil_helper.OFF:
-                self.proxy.stop()  # a timeout remains visible as Stopping
+                return                              # said where they are shown; a settings file half edited stops nothing
+            # one that is off too: its file may be left from a window that was killed. Not ended in time: "Stopping" says so
+            self.proxy.stop()
         finally:
             self._proxy_lock.release()
 
     def watch_proxy(self, closing: threading.Event) -> None:
-        self.proxy_follow()
-        while not closing.wait(3):
-            # A session can end while the window is hidden. Also reconcile
-            # edits made during a different action and sign-out via the CLI.
-            self.proxy_follow()
+        """proxy_follow until the window closes: a session can end, or the command sign out, with nothing asked of the
+        window."""
+        while True:
+            try:
+                self.proxy_follow()
+            except Exception:  # noqa: BLE001 - looked at again in a moment: never a proxy nobody looks after
+                pass
+            if closing.wait(PROXY_LOOK_SECONDS):
+                return
 
     # ------------------------------------------------------------------ commands and the editor
 
