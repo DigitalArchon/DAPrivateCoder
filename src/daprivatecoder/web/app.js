@@ -946,6 +946,13 @@ const ROWS = [
   ["context", "Context", "When a conversation reaches this size, Claude Code summarises it and carries on. 200K is Claude Code's "
     + "default for these models.", "Every request resends the whole conversation, so a larger size costs more per request, even "
     + "with caching: at 1M, about $0.30 per GLM-5.3 request."],
+  // how many requests go at once and in a minute (limits.py): the rest wait here, where the provider would refuse them
+  ["limits", "Limits", "How many requests go to the provider at once, and in any minute. More wait here for their turn. Without "
+    + "that, the provider refuses them, and Claude Code stops after about ten refusals in a row.",
+    "Empty: the provider's own limit, where it is known. For a Tinfoil plan that is 5 at once and 30 a minute, what Tinfoil "
+    + "allows on Pro; set your own if your plan allows more. For the others none is known, so none is kept to. 0: no limit.",
+    "All sessions on this computer with the same provider count together. A change holds for running sessions too. Usage shows how "
+    + "long a request waited."],
   ["web_search", "Web search", "Claude Code's built-in search goes through Anthropic, so DA Private Coder replaces it with a search "
     + "through NanoGPT. Claude Code asks you before each search, and a search that names this computer or contains a secret is "
     + "blocked. No search is end-to-end encrypted.",
@@ -1003,6 +1010,17 @@ function kindSettings(st, tab) {
   cells.check_effort = asTheyAre ? h("span", { class: "small muted" }, "As Claude Code asks")
     : choice("check_effort", "Checks", LEVELS, p.check_effort || "low", (v) => save({ check_effort: v }));
   cells.context = choice("context", "Context", CONTEXTS, p.context, (v) => save({ context: Number(v) }));
+  // a number, or empty for the provider's own, which it then shows
+  const limit = (key, said, label) => h("label", { class: "limit" }, h("input", { type: "number", min: "0", step: "1", inputmode: "numeric",
+    "data-key": `${tab}.${key}`, "aria-label": `${label}, ${kindIs} sessions`, value: p[key] === null || p[key] === undefined ? "" : String(p[key]),
+    placeholder: String((p.own_limits || {})[key] || "none"), onchange: (e) => {
+      const typed = e.target.value.trim();
+      // what isn't a number reads as empty here: never taken for "the provider's own"
+      if (e.target.validity && e.target.validity.badInput) { toast("A limit is a whole number, or empty for the provider's own.", "error"); render(); return; }
+      save({ [key]: typed === "" ? null : Number(typed) }, "Saved. Running sessions follow it too.");
+    } }), said);
+  cells.limits = h("div", { class: "row limits" }, limit("requests_at_once", "at once", "Requests at once"),
+    limit("requests_per_minute", "a minute", "Requests a minute"));
   cells.web_search = [choice("web_search", "Web search", SEARCH_CHOICES, p.web_search,
     (v) => save({ web_search: v }, "Saved. New sessions search this way.")),
     // it goes through NanoGPT whatever the session's provider: without its key, sessions start with it off
@@ -1401,10 +1419,13 @@ function usageSection(st) {
     const where = r.provider && r.provider !== "nanogpt" ? ` · ${providerSaid(r.provider)}` : "";
     const what = r.kind === "search"
       ? `web search${r.what ? `, ${r.what}` : ""}${r.results !== null && r.results !== undefined ? ` · ${r.results} results` : ""}`
-      : r.what + (r.kind === "vision" ? " (image)" : "") + (r.check ? " (auto mode check)" : "") + where;
+      : r.what + (r.kind === "vision" ? " (image)" : "") + (r.check ? " (auto mode check)" : "") + where
+        + (r.waited >= 1 ? ` · waited ${Math.round(r.waited)} s` : "");
     const row = h("tr", { class: r.error ? "bad has-note" : "" },
       h("td", {}, r.t.slice(5, 16)),
-      h("td", { class: "what", title: what + (r.asked_for ? `\nClaude Code asked for ${r.asked_for}` : "") }, what),
+      h("td", { class: "what", title: what + (r.waited >= 1 ? " for its turn (Settings, Limits)" : "")
+        + (r.refused ? `\nRefused ${r.refused} time${r.refused === 1 ? "" : "s"} for the provider's limit, then asked again` : "")
+        + (r.asked_for ? `\nClaude Code asked for ${r.asked_for}` : "") }, what),
       h("td", {}, h("span", { class: `chip ${chip}`, title: means || null }, how)),
       h("td", { class: "num" }, tokens(r.input)),
       h("td", { class: "num" }, tokens(r.cached)),

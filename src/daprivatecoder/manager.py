@@ -25,6 +25,8 @@ from .search import NAMES as SEARCH_NAMES
 
 PROFILE_FIELDS = ("model", "opus_model", "fast_model", "vision_model", "reasoning", "check_effort", "web_search",
                   "provider", "base_url")
+# the limits on a profile's requests (limits.py), and the most each can be
+LIMIT_FIELDS = {"requests_at_once": config.MOST_AT_ONCE, "requests_per_minute": config.MOST_PER_MINUTE}
 # the window's three kinds of session, each a profile of that name (config.DEFAULTS)
 SESSIONS = ("private", "tee", "standard")
 # the kind of session a provider chosen in Setup runs (setup_provider): Tinfoil's private sessions, Chutes' TEE ones
@@ -200,7 +202,10 @@ class Manager:
             cfg = config.load()
             # an address with a password: as typed for its field, never so in what the window says of it
             out["config"] = {"base_url": shown(cfg.base_url), "path": str(cfg.path),
-                             "profiles": {n: {**asdict(p), "base_url_shown": shown(p.base_url)}
+                             "profiles": {n: {**asdict(p), "base_url_shown": shown(p.base_url),
+                                              # its provider's own limits, where they are known (0: not)
+                                              "own_limits": {"requests_at_once": providers.get(p.provider).at_once,
+                                                             "requests_per_minute": providers.get(p.provider).a_minute}}
                                           for n, p in cfg.profiles.items()},
                              # Enclave checks' switch: off unless the user turned it on (config.py)
                              "tee_name_upstreams": cfg.tee_name_upstreams}
@@ -314,7 +319,9 @@ class Manager:
                          "cached": u.get("cache_read", 0) if u else None, "output": u.get("output", 0) if u else None,
                          "results": r.get("results"),
                          "cost": cost if isinstance(cost, (int, float)) else None, "estimated": bool(u.get("cost_estimated")),
-                         "seconds": r.get("seconds"), "error": r.get("error") or r.get("reason") or "",
+                         "seconds": r.get("seconds"),
+                         # how long it waited here for its turn, and how often its provider refused it for its rate first
+                         "waited": r.get("waited") or 0, "refused": r.get("refused") or 0, "error": r.get("error") or r.get("reason") or "",
                          **_reply_of(r, checks)})
         return {"today": round(spent_today, 4), "month": round(spent_month, 4), "requests_today": asked_today,
                 "last": rows[-SHOWN:][::-1], "log": str(config.state_dir() / "requests.log")}
@@ -622,6 +629,12 @@ class Manager:
             if fields["context"] not in config.CONTEXTS:
                 raise UserError(f"The context must be one of {', '.join(map(str, config.CONTEXTS))}.")
             change["context"] = fields["context"]
+        for key, most in LIMIT_FIELDS.items():
+            if key in fields:
+                value = fields[key]                 # None: the provider's own
+                if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= most):
+                    raise UserError(f"A limit is a whole number from 0 (no limit) to {most}; leave it empty for the provider's own.")
+                change[key] = value
         for key in PROFILE_FIELDS:
             if key in fields:
                 if not isinstance(fields[key], str):
@@ -640,7 +653,8 @@ class Manager:
                 raise UserError(str(e)) from None
         if change.get("provider", profile.provider) != profile.provider or \
                 change.get("base_url", profile.base_url) != profile.base_url:
-            change["routes"] = {}           # one provider's hosts mean nothing to another
+            change["routes"] = {}           # one provider's hosts mean nothing to another, nor do its limits
+            change.update({key: None for key in LIMIT_FIELDS if key not in fields})
         new = providers.PROVIDERS.get(change.get("provider", profile.provider))
         if new is not None and new.id != profile.provider:
             # another provider's models: its own for this kind, unless chosen with it (a model of NanoGPT's private/

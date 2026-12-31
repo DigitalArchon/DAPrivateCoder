@@ -199,6 +199,18 @@ doesn't know, or 400K, or 1M, what NanoGPT lists for GLM-5.3 and DeepSeek V4.1 F
 time, even from the cache: at 1M, about $0.30 a GLM-5.3 request. The window says so if a model of the
 profile holds less than the size chosen.
 
+**Limits** in the window (`requests_at_once` and `requests_per_minute` in the file) is how many
+requests go to the provider at once, and in any minute. More wait for their turn on your computer.
+Without that, a provider refuses what is over its limits, and Claude Code stops working after about
+ten refusals in a row, which a few subagents soon bring on. Left empty (`"auto"`), the limit is the
+provider's own where it is known: for a Tinfoil plan, 5 at once and 30 a minute, which is what Tinfoil
+allowed on Pro in December 2026 (it publishes no figures; set your own if your plan allows more). For
+the other providers none is known, so there is none unless you set one. `0` is no limit. All sessions
+on this computer that use the same provider count together, each held to its own profile's limits, and
+a change holds for running sessions too. A request the provider refuses for its rate all the same
+(another program on the same account, say) is asked again once it may be. After four minutes' wait
+Claude Code is told to ask again. **Usage** shows how long a request waited.
+
 Each model's reasoning shows as Claude Code shows Claude's thinking (collapsed in the editor; Ctrl+O
 in a terminal), unless Claude Code's thinking is off. With it off, a private model reasons as little as
 it can: GLM-5.3 and Kimi K3.1 Pro, which always reason, at low; DeepSeek V4.1 Flash and Gemma not at
@@ -230,7 +242,8 @@ Both are built after SealedLore's, and labelled preliminary.
   the one the app was checked with, or uses the same file where you installed it yourself. Choose
   your plan in the browser: a sign-in that pays with API credits isn't used. Each request is still
   sealed on your computer, to the router the app checks itself through the proxy, so the proxy
-  can't read it. When the allowance is used up, the session says when it resets; nothing is charged
+  can't read it. Requests keep to the plan's limits, 5 at once and 30 a minute on Pro (**Limits**,
+  above). When the allowance is used up, the session says when it resets; nothing is charged
   to API credits. Signing out signs out a Tinfoil proxy of your own too: they share one sign-in.
 - **Chutes** (Settings → TEE → Provider: Chutes, and your Chutes key): its `-TEE` models are
   end-to-end encrypted to one Chutes instance, with **partial privacy**: each instance's Intel TDX

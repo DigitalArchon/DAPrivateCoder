@@ -788,6 +788,42 @@ const test = () => {
     assert checks[2] == "As Claude Code asks" and "Low (fastest)" in checks[0]
 
 
+def test_a_limit_is_a_number_of_your_own_or_empty_for_the_providers_which_it_shows():
+    """How many requests go at once and in a minute (limits.py): what isn't a number is never saved as "the
+    provider's own", and 0 is said as it is, not as empty."""
+    code = SETTINGS.replace("act = () => Promise.resolve(true)", "sent = [], act = (...a) => { sent.push([a[2].profile, a[2].fields]); return Promise.resolve(true); }") + KINDS_SHOWN + """
+const said = [], toast = (words, kind) => said.push([words, kind]);
+const plan = { provider: "tinfoil-plan", requests_at_once: null, requests_per_minute: 0, own_limits: { requests_at_once: 5, requests_per_minute: 30 } };
+const test = () => {
+  const drawn = modelsSection(state({ services: { private: "tinfoil" } }, { private: plan }));
+  const fields = all(drawn, "input").filter((i) => /requests_/.test(i.attrs["data-key"]));
+  const [once, minute] = fields;
+  const change = (field, value, bad) => field.attrs.onchange({ target: { value, validity: { badInput: Boolean(bad) } } });
+  change(once, "8"); change(once, " "); change(minute, "0"); change(once, "", true);
+  return [fields.map((f) => [f.attrs["data-key"], f.attrs.value, f.attrs.placeholder, f.attrs["aria-label"]]), sent, said, cells(drawn, "limits")];
+};"""
+    fields, sent, said, drawn = node(code)
+    assert fields[:3] == [["private.requests_at_once", "", "5", "Requests at once, Private sessions"],
+                          ["private.requests_per_minute", "0", "30", "Requests a minute, Private sessions"],
+                          ["tee.requests_at_once", "", "none", "Requests at once, TEE sessions"]] and len(fields) == 6
+    assert sent == [["private", {"requests_at_once": 8}], ["private", {"requests_at_once": None}], ["private", {"requests_per_minute": 0}]]
+    assert said == [["A limit is a whole number, or empty for the provider's own.", "error"]]
+    assert drawn == ["at oncea minute"] * 3
+
+
+def test_usage_says_how_long_a_request_waited_for_its_turn():
+    code = script("usageSection") + TREE + """
+const sentChip = () => ["", "sealed", ""], providerSaid = (p) => p, tokens = String, money = () => "", panel = (n, t, ...c) => h("div", {}, ...c),
+  about = () => null, usageSaid = () => "";
+const row = (more) => ({ t: "2026-12-31 02:14:09", kind: "request", provider: "tinfoil-plan", what: "glm-5-3", error: "", ...more });
+const test = () => all(usageSection({ usage: { last: [row({ waited: 12.4, refused: 1 }), row({ waited: 0.6, refused: 0 }), row({})] } }), "td")
+  .filter((d) => d.attrs.class === "what").map((d) => [text(d), d.attrs.title]);"""
+    waited, little, none = node(code)
+    assert waited == ["glm-5-3 · tinfoil-plan · waited 12 s", "glm-5-3 · tinfoil-plan · waited 12 s for its turn (Settings, Limits)\n"
+                      "Refused 1 time for the provider's limit, then asked again"]
+    assert little == none == ["glm-5-3 · tinfoil-plan"] * 2
+
+
 def test_what_isnt_private_is_said_in_the_open_where_the_kind_is_chosen():
     code = script("PROVIDERS", "providerSaid", "providerName", "serviceOf", "warningSaid", "warningOf") + TREE + """
 const st = (service) => ({ services: { tee: service }, config: { profiles: { standard: { provider: "openrouter" } } } });

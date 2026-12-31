@@ -779,12 +779,13 @@ It can't prove that nothing else on the computer reports.
 - **The request log**: `~/.local/state/daprivatecoder/requests.log` (and one older file once it
   passes 5 MB), readable only by you, in a folder only you can open: each session's start (its profile, models, provider address
   without a password, folder and editor), each request (model, how it was sent and, sealed, with
-  which suite, status, tokens, cost, seconds, and errors without an address's password), each
+  which suite, status, tokens, cost, seconds, how long it waited for its turn, and errors without an address's password), each
   enclave's attestation and what was attested (with the suite its key seals with), each TEE reply's check (and with the setting on, who ran its model, as RedPill's record
   said), each image described and each search. Never what was said.
 - **Running sessions**: `~/.local/state/daprivatecoder/sessions/`, each session's settings file with
   its token, and what it runs where, readable only by you and gone with the session;
-  `window.lock`, held while the app is open; and `proxy-errors.log`, what the proxies write when
+  `window.lock`, held while the app is open; `limits/`, when each request of the last minute went to a
+  provider with limits (times alone: not which session's, nor what it was); and `proxy-errors.log`, what the proxies write when
   something goes wrong.
 - **The editor's script** in `~/.local/share/daprivatecoder/editor/`, in a folder only you can open
   (set so as the window starts, where an earlier version left it open to your group or to everyone),

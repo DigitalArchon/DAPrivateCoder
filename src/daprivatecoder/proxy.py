@@ -24,6 +24,9 @@ never leaves this process. After DA Vibe Manager's gateway (its model endpoint).
   to it as Claude Code wrote it, never translated, with its key in x-api-key. A redirect is never
   followed. Once a private model has been used in a session, nothing more
   goes in the clear: what was said is in every request.
+- Each request to the profile's provider takes its turn first, where the profile has limits (limits.py): so many at
+  once, so many a minute. One the provider refuses for its rate all the same is asked again here, once it may be,
+  and only then told Claude Code, which gives up after some ten.
 
 Only what Claude Code needs is served: POST /v1/messages, POST /v1/messages/count_tokens and
 GET /v1/models.
@@ -44,8 +47,9 @@ from typing import Awaitable, Callable
 import httpx
 
 from . import creds
+from . import limits as limits_mod
 from . import providers as providers_mod
-from .config import Profile
+from .config import Limits, Profile
 from .llm import capabilities, privacy, routes
 from .llm.dcap import since_boot
 from .llm.anthropic_bridge import (VISION_PROMPT, ImageDescriber, estimate_tokens, for_messages, has_images, message,
@@ -101,6 +105,15 @@ REPLY_SECONDS = 60 * 60
 # Enclave (llm/private_mode.py) waits on its verifier with no limit of its own, holding the lock every private request
 # waits on (attesting_within)
 ENCLAVE_SECONDS = 180.0
+
+
+def rate_refused(e: BaseException) -> tuple[str, str | None] | None:
+    """(what the provider said, its Retry-After if one can be read) of a refusal for the account's rate (HTTP 429), or
+    None for any other, and for one that asking again won't change."""
+    if getattr(e, "status_code", None) != 429 or getattr(e, "final", False):
+        return None
+    headers = getattr(getattr(e, "response", None), "headers", None)
+    return error_words(e), headers.get("retry-after") if headers is not None else None
 
 
 def handed_back(messages: list[dict]) -> bool:
@@ -356,6 +369,27 @@ async def answered(events):
             if close is not None:
                 await close()
     return rest()
+
+
+def waited_field(turn: limits_mod.Turn | None) -> dict:
+    """For the request log: how long a request waited here for its turn, if it did, and how often the provider had refused
+    it for its rate."""
+    if turn is None:
+        return {}
+    return {**({"waited": round(turn.waited, 1)} if turn.waited >= 0.5 else {}), **({"refused": turn.refused} if turn.refused else {})}
+
+
+def letting_go(response, turn: limits_mod.Turn | None):
+    """`response`, which lets go of its request's turn once it has gone to Claude Code, or to no one any more."""
+    if turn is None:
+        return response
+
+    async def respond(scope, receive, send) -> None:
+        try:
+            await response(scope, receive, send)
+        finally:
+            turn.let_go()
+    return respond
 
 
 def broke_off(name: str, e: BaseException) -> str:
@@ -710,14 +744,17 @@ class Proxy:
                  provider_capabilities_loader: Callable[[], Awaitable[dict | None]] | None = None,
                  gate: Callable[[], str] | None = None, name_upstreams: Callable[[], bool] | None = None,
                  tinfoil: Callable[..., object] = tinfoil_client, chutes: Callable[..., object] = chutes_client,
-                 reply_gate: Callable[[], str] | None = None, tinfoil_plan: Callable[..., object] = tinfoil_plan_client):
+                 reply_gate: Callable[[], str] | None = None, tinfoil_plan: Callable[..., object] = tinfoil_plan_client,
+                 limits: Callable[[], Limits] | None = None):
         """`base_url` and `key` are NanoGPT's (private and TEE models); a standard profile's provider
         is at `provider_url`, with `provider_key`. `gate` says why nothing may be sent now ("": it may;
         gate.py: DA Private Coder closed, the editor switched off). `name_upstreams` says whether to name
         the provider behind each TEE reply now (config.names_upstreams: the user's choice, off by default,
         asked before each reply's check); without it, none is. `tinfoil` and `chutes` make the sealed clients
         of Tinfoil's and Chutes' addresses (tests give their own). `reply_gate` is `gate` as asked while a reply is
-        passing to Claude Code (gate.Gate.why_replying: the request was sent, its reply is stopped); `gate` without it."""
+        passing to Claude Code (gate.Gate.why_replying: the request was sent, its reply is stopped); `gate` without it.
+        `limits` says how many requests go to the profile's provider at once and in a minute now (config.limits_of; the
+        profile's as it was given, without it), counted with every session's on this computer."""
         self._gate = gate
         self._reply_gate = reply_gate
         self._name_upstreams = name_upstreams
@@ -775,6 +812,9 @@ class Proxy:
         # how private the session has been made so far (the most private model it has used): it moves only to a
         # model as private or more (llm/privacy.py move_refusal), since every request carries what was said
         self.held = privacy.NONE
+        self.line = limits_mod.Line(
+            limits_mod.Account.of(self.provider, self.provider_url if self.spec.own_address else ""),
+            limits or (lambda: profile.limits), self.gated)
 
     @property
     def used_private(self) -> bool:
@@ -875,6 +915,30 @@ class Proxy:
                     f"models, so nothing was sent. {pick}{claude}; or start a conversation as usual for Claude.")
         what = "end-to-end encrypted" if p.kind == "private" else "attested in an enclave"
         return f"{model} isn't {what}, and this is a {label} conversation, so nothing was sent. {pick}."
+
+    def _turn(self, model: str, first: bool = False, gone: Callable[[], Awaitable[bool]] | None = None) -> limits_mod.Turn | None:
+        """The turn a request for `model` takes before it is sent (limits.py), or None: one that goes to another provider
+        than the profile's (a private/ model picked in a session elsewhere), whose limits these aren't."""
+        return self.line.turn(first, gone) if self._provider_of(model) == self.provider else None
+
+    async def _take(self, turn: limits_mod.Turn | None, model: str) -> None:
+        """Wait for `turn`; raises Refused, with nothing sent, when it doesn't come."""
+        if turn is None:
+            return
+        try:
+            await turn.take()
+        except limits_mod.NotNow as e:
+            raise Refused(403, str(e)) from None
+        except limits_mod.Gone:
+            gone = Refused(400, "Claude Code stopped waiting for this request, so it wasn't sent.", "invalid_request_error")
+            gone.logged = True                             # the user stopped it: nothing went wrong
+            raise gone from None
+        except limits_mod.WaitedTooLong:
+            limits = self.line.limits()
+            most = " and ".join(f"{n} {what}" for n, what in ((limits.at_once, "at once"), (limits.a_minute, "a minute")) if n)
+            raise Refused(429, f"{model}: this request waited {_seconds_said(self.line.wait_seconds)} for its turn and wasn't "
+                               f"sent: {NAMES[self.provider]} gets {most or 'no more'} at most (DA Private Coder's Settings, "
+                               "Limits). Claude Code asks again.", "rate_limit_error", retry=True) from None
 
     def _read_key(self, provider: str = "nanogpt", at: str = "") -> str | None:
         """The provider's key, read for `at`, the address it goes to when that isn't where its models are (a Claude
@@ -1272,9 +1336,23 @@ class Proxy:
         if check is not None:
             rec.update(ref=secrets.token_hex(6), reply="checking")    # its check comes later, as the chat's
         ended: dict = {}
+        turn = self._turn(model)
 
         async def asked(params: dict) -> str:
-            text = await client.complete(model, messages, params=params, **exact)
+            nonlocal started
+            while True:
+                await self._take(turn, model)
+                started = time.monotonic()
+                try:
+                    text = await client.complete(model, messages, params=params, **exact)
+                    break
+                except Exception as e:
+                    refused = rate_refused(e)
+                    if turn is None or refused is None or not turn.again(*refused):
+                        raise
+                finally:
+                    if turn is not None:
+                        turn.let_go()
             if check is not None:
                 ended["reply"] = getattr(client, "last_reply", None)     # read at once: the client is shared
             return text
@@ -1291,7 +1369,7 @@ class Proxy:
             raise
         usage = getattr(client, "last_usage", None)
         sealed = self.privacy(model).sealed
-        self._record("vision", **as_sent(rec, ended), sealed=sealed, **(sealing_of(client) if sealed else {}),
+        self._record("vision", **as_sent(rec, ended), **waited_field(turn), sealed=sealed, **(sealing_of(client) if sealed else {}),
                      status=200, seconds=round(time.monotonic() - started, 2),
                      **({"usage": await self._priced(model, openai_usage(usage), tier)} if usage else {}))
         self._check_later(model, check, ended, rec)
@@ -1367,10 +1445,20 @@ class Proxy:
                     raise Refused(403, why)
                 model = self.choose(asked)
                 tier = self.tier(model)
-                if tier == "standard" and (self.spec.api == "anthropic" or (is_claude(model) and self.spec.claude)
-                                           or self._messages_any(model)):
-                    return await self._forward(request, path, data, model, asked, body)
-                return await self._translated(path, data, model, asked, len(body), tier)
+                # its turn among the session's requests (limits.py), kept until its reply has gone to Claude Code. A
+                # count of tokens takes none: most are made here, and Anthropic's own has limits apart
+                turn = self._turn(model, is_auto_mode_check(data), request.is_disconnected) if path == "/v1/messages" else None
+                try:
+                    if tier == "standard" and (self.spec.api == "anthropic" or (is_claude(model) and self.spec.claude)
+                                               or self._messages_any(model)):
+                        response = await self._forward(request, path, data, model, asked, body, turn)
+                    else:
+                        response = await self._translated(path, data, model, asked, len(body), tier, turn)
+                except BaseException:
+                    if turn is not None:
+                        turn.let_go()
+                    raise
+                return letting_go(response, turn)
             except Refused as e:
                 if not e.logged:              # refused here, before anything was sent: a line of its own
                     self._record("request", path=path, model=asked, status=e.status, error=str(e))
@@ -1411,7 +1499,8 @@ class Proxy:
         data = [{"type": "model", "id": m, "display_name": m, "created_at": "2026-01-01T00:00:00Z"} for m in ids]
         return {"data": data, "has_more": False, "first_id": ids[0] if ids else None, "last_id": ids[-1] if ids else None}
 
-    async def _translated(self, path: str, data: dict, model: str, asked: str, size: int, tier: str):
+    async def _translated(self, path: str, data: dict, model: str, asked: str, size: int, tier: str,
+                          turn: limits_mod.Turn | None = None):
         """A request for a model other than Claude: Anthropic in, chat completions out (sealed to the
         enclave for a private model; to an attested enclave through NanoGPT for a TEE one; to the
         provider for any other), Anthropic back."""
@@ -1467,23 +1556,30 @@ class Proxy:
 
         async def done(stats: dict, status: int, **extra) -> None:
             usage = stats.get("usage")
-            self._record("request", **as_sent(rec, ended), **(sealing_of(client) if rec["sealed"] else {}),
+            self._record("request", **as_sent(rec, ended), **waited_field(turn), **(sealing_of(client) if rec["sealed"] else {}),
                          status=status, seconds=round(time.monotonic() - started, 2), **extra,
                          **({"usage": await self._priced(model, openai_usage(usage), tier)} if usage else {}))
 
-        try:
-            # the provider's answer first: a request it refuses (no credit, its key, too long) is told by status
-            where = f"{tier}:{self._provider_of(model)}"
-            if where in self._no_reasoning_back and handed_back(messages):
-                messages = without_reasoning(messages)
-                rec["reasoning_back"] = False
-            events = await answered(self._stream(client, model, messages, tools, params, rec, where,
-                                                 exact=check is not None, ended=ended))
-        except Exception as e:  # noqa: BLE001
-            refusal = upstream_refusal(model, e, self._provider_of(model))
-            await done({}, refusal.status, error=str(e)[:300])
-            refusal.logged = True
-            raise refusal from e
+        where = f"{tier}:{self._provider_of(model)}"
+        while True:
+            await self._take(turn, model)                   # raises Refused: nothing was sent
+            started = time.monotonic()
+            try:
+                # the provider's answer first: a request it refuses (no credit, its key, too long) is told by status
+                if where in self._no_reasoning_back and handed_back(messages):
+                    messages = without_reasoning(messages)
+                    rec["reasoning_back"] = False
+                events = await answered(self._stream(client, model, messages, tools, params, rec, where,
+                                                     exact=check is not None, ended=ended))
+                break
+            except Exception as e:  # noqa: BLE001
+                refused = rate_refused(e)
+                if turn is not None and refused is not None and turn.again(*refused):
+                    continue
+                refusal = upstream_refusal(model, e, self._provider_of(model))
+                await done({}, refusal.status, error=str(e)[:300])
+                refusal.logged = True
+                raise refusal from e
 
         if not data.get("stream"):
             stats: dict = {}
@@ -1527,7 +1623,8 @@ class Proxy:
         the provider's endpoint takes any of its models (providers.Provider.messages_any: NanoGPT's)."""
         return self.spec.messages_any
 
-    async def _forward(self, request, path: str, data: dict, model: str, asked: str, body: bytes):
+    async def _forward(self, request, path: str, data: dict, model: str, asked: str, body: bytes,
+                       turn: limits_mod.Turn | None = None):
         """A request for a Claude model in a standard session, any request to a provider that speaks Anthropic's API,
         or a standard one to a provider whose Anthropic endpoint takes all its models (_messages_any): to the
         provider's Anthropic endpoint, as Claude Code wrote it, with the provider's key in the header the provider
@@ -1586,14 +1683,22 @@ class Proxy:
         headers.update(providers_mod.auth_headers(self.provider, key, base))     # Chutes' proxy: a bearer token
         url = upstream_url(base, path, request.url.query)
         client = self._client(url)
-        started = time.monotonic()
         rec = {"path": path, "model": model, "asked_for": asked if asked and asked != model else "", "sealed": False,
                "tier": "standard", "provider": self.provider, "bytes_out": len(body), **extra}
         name = NAMES[self.provider]
-        try:
-            resp = await client.send(client.build_request(request.method, url, content=body, headers=headers), stream=True)
-        except httpx.HTTPError as e:
-            raise Refused(502, f"Could not reach {name}: {e}", "api_error", retry=True) from e
+        while True:
+            await self._take(turn, model)                   # raises Refused: nothing was sent
+            started = time.monotonic()
+            try:
+                resp = await client.send(client.build_request(request.method, url, content=body, headers=headers), stream=True)
+            except httpx.HTTPError as e:
+                raise Refused(502, f"Could not reach {name}: {e}", "api_error", retry=True) from e
+            raw = (await resp.aread())[:8000] if resp.status_code >= 400 else b""
+            if resp.status_code == 429 and turn is not None and turn.again(raw.decode(errors="replace"), resp.headers.get("retry-after")):
+                await resp.aclose()
+                continue
+            break
+        rec.update(waited_field(turn))
         if resp.is_redirect:
             # never followed: the key would go wherever it points
             where = shown(resp.headers.get("location", ""))[:200]
@@ -1602,7 +1707,6 @@ class Proxy:
         out_headers = {k: v for k, v in resp.headers.items() if k.lower() in RETURN_HEADERS}
         if resp.status_code >= 400:
             # the provider's own explanation (wrong key, unknown model, no credit), for the log and Claude Code
-            raw = (await resp.aread())[:8000]
             await resp.aclose()
             self._record("request", **rec, status=resp.status_code, error=_error_text(raw),
                          seconds=round(time.monotonic() - started, 2))

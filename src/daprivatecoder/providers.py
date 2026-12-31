@@ -66,6 +66,10 @@ class Provider:
     # there as Claude Code wrote it, nothing translated (NanoGPT's, measured Nov 2026 with GLM-5.3: tool calls,
     # thinking blocks, Claude Code's effort and the prompt cache all hold; an image it refuses for a model that can't see)
     messages_any: bool = False
+    # how many requests it takes from an account at once, and in a minute, where that is known (0: not known, so none is
+    # kept to unless the user says: limits.py)
+    at_once: int = 0
+    a_minute: int = 0
     key_hint: str = ""              # where its key is found, after "paste the key … shows you"
     # the origins alone its key may go to (creds.origin's form): a provider whose address is fixed. Empty: the
     # origin the key was stored for (creds.py)
@@ -107,9 +111,11 @@ PROVIDERS: dict[str, Provider] = {p.id: p for p in (
              key_hint="tinfoil.sh, API keys", key_origins=frozenset({TINFOIL_ORIGIN}),
              defaults={"private": ("glm-5-3", "kimi-k3-1-pro", "deepseek-v4-1-flash", "deepseek-v4-1-flash")}),
     # the same models at the same address, paid by a Pro or Ultra plan: sealed here, carried by Tinfoil's proxy, which
-    # adds the sign-in (llm/tinfoil_plan.py). It has no key, and never sends Tinfoil's
+    # adds the sign-in (llm/tinfoil_plan.py). It has no key, and never sends Tinfoil's. Its limits are what Tinfoil
+    # answers on a Pro plan past them (Dec 31 2026: "Tinfoil Pro coding agent limit reached: 30 requests per minute.",
+    # "Tinfoil Pro allows 5 concurrent coding agent requests."); it publishes none, nor an Ultra plan's
     Provider("tinfoil-plan", "Tinfoil (your plan)", "Tinfoil subscription (Pro or Ultra)", base_url=TINFOIL_BASE_URL,
-             kinds=("private",), signs_in=True,
+             kinds=("private",), signs_in=True, at_once=5, a_minute=30,
              defaults={"private": ("glm-5-3", "kimi-k3-1-pro", "deepseek-v4-1-flash", "deepseek-v4-1-flash")}),
     Provider("openrouter", "OpenRouter", "OpenRouter", base_url=OPENROUTER_BASE_URL, claude=HERE,
              key_hint="openrouter.ai/settings/keys", key_origins=frozenset({_origin(OPENROUTER_BASE_URL)})),

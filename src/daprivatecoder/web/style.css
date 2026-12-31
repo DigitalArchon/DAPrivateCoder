@@ -242,6 +242,10 @@ select.inline { padding-top: 2px; padding-bottom: 2px; font-size: 13px; }
 .cell .row.host > select { flex: 1 1 140px; width: auto; }
 .cell .row > input { width: auto; }
 .cell .warnbox { margin-top: 0; }
+/* the two limits, each a number and what it counts */
+.cell .row.limits { flex-wrap: nowrap; gap: 8px; }
+.limit { display: flex; align-items: center; gap: 6px; flex: 1 1 0; min-width: 0; white-space: nowrap; color: var(--muted); font-size: 12.5px; }
+.cell .limit > input { flex: 1 1 34px; width: 34px; min-width: 34px; max-width: 90px; padding-left: 7px; padding-right: 4px; }
 label.tick { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; }
 label.tick input { margin: 0; }
 /* tabs for which kind's settings a narrow window shows, drawn unlike Start's toggle (which chooses what new sessions are) */

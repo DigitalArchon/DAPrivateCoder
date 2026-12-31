@@ -43,6 +43,9 @@ CONTEXTS = (200_000, 400_000, 1_000_000)
 CONTEXT_RANGE = (100_000, 1_048_576)
 # web search (search.py): Linkup, which keeps nothing; Perplexity and Kagi; or none
 WEB_SEARCH = ("zero-retention", "best", "off")
+# the most either limit on a profile's requests can be (limits.py); 0 is none
+MOST_AT_ONCE, MOST_PER_MINUTE = 100, 10_000
+AUTO = "auto"                       # a limit as its provider's own, where that is known (providers.py)
 PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")        # the whole name (fullmatch)
 
 
@@ -130,6 +133,16 @@ def made(folder: Path) -> Path:
 
 
 @dataclass(frozen=True)
+class Limits:
+    """How many of a profile's requests go to its provider at once, and in any minute (0: no limit; limits.py)."""
+    at_once: int = 0
+    a_minute: int = 0
+
+    def __bool__(self) -> bool:
+        return bool(self.at_once or self.a_minute)
+
+
+@dataclass(frozen=True)
 class Profile:
     name: str
     kind: str                       # private, tee or standard (KINDS)
@@ -149,6 +162,16 @@ class Profile:
     context: int = CONTEXTS[0]      # the conversation's size where Claude Code compacts it (CONTEXTS)
     # how hard the model reasons when it checks an action in auto mode (proxy.is_auto_mode_check), apart from the rest
     check_effort: str = "low"
+    # how many requests go to the provider at once, and in any minute: more wait for their turn (limits.py). None: the
+    # provider's own limit, where it is known; 0: no limit
+    requests_at_once: int | None = None
+    requests_per_minute: int | None = None
+
+    @property
+    def limits(self) -> Limits:
+        own = providers_mod.get(self.provider)
+        return Limits(own.at_once if self.requests_at_once is None else self.requests_at_once,
+                      own.a_minute if self.requests_per_minute is None else self.requests_per_minute)
 
     @property
     def private(self) -> bool:
@@ -246,6 +269,10 @@ _NOTES = {
     "context": ("the conversation's size, in tokens, where Claude Code compacts it (summarises it, and goes on):\n"
                 "# 200000 (what it assumes for models it doesn't know), 400000 or 1000000 (what NanoGPT lists for these).\n"
                 "# Every request sends the whole conversation, so a bigger one costs more each time, even from the cache"),
+    "requests_at_once": ("how many requests go to the provider at once: more wait for their turn, so that it refuses none and\n"
+                         "# Claude Code doesn't stop. \"auto\": the provider's own limit where it is known (a Tinfoil plan's: 5),\n"
+                         "# else none. A number is your own, 0 none. Running sessions follow it"),
+    "requests_per_minute": "how many go in any minute, in the same way (a Tinfoil plan's: 30)",
     "provider": ('"nanogpt", "chutes", "tinfoil", "tinfoil-plan", "openrouter", "anthropic" (Anthropic\'s own API: Claude Code\'s\n'
                  '# requests go to it as they are), "custom" (any OpenAI-compatible endpoint: base_url, https unless it\n'
                  '# is on this computer or your network) or "custom-anthropic" (any Anthropic-compatible one, its\n'
@@ -314,6 +341,9 @@ def render(cfg: Config) -> str:
         for key in ("model", "opus_model", "fast_model", "vision_model", "reasoning", "check_effort", "web_search"):
             out += [*note(key), f"{key} = {_q(getattr(p, key))}"]
         out += [*note("context"), f"context = {p.context}"]
+        for key in ("requests_at_once", "requests_per_minute"):
+            value = getattr(p, key)
+            out += [*note(key), f"{key} = {_q(AUTO) if value is None else value}"]
         if p.routes:
             out += ["# which of the provider's hosts runs a model (the window's Route): auto is the provider's own choice",
                     f"[profiles.{p.name}.routes]"]
@@ -398,6 +428,16 @@ def _text(table: dict, key: str, where: str, default: str = "") -> str:
     if not isinstance(value, str):
         raise ConfigError(f"{where}: {key} must be text in quotes.")
     return value.strip()
+
+
+def _limit(table: dict, key: str, where: str, most: int) -> int | None:
+    """A limit on a profile's requests: a number, or None for the provider's own ("auto", or none given)."""
+    value = table.get(key, AUTO)
+    if value == AUTO:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= most:
+        raise ConfigError(f"{where}: {key} must be \"auto\" or a number from 0 (no limit) to {most} (not {value!r}).")
+    return value
 
 
 def _below(kind: str, service: str) -> str:
@@ -496,7 +536,8 @@ def _profile(name: str, table: dict, where: str, settings_url: str = NANOGPT_BAS
         raise ConfigError(f"{where}: context must be a number of tokens from {CONTEXT_RANGE[0]} to {CONTEXT_RANGE[1]}, "
                           f"such as 200000 (not {context!r}).")
     return Profile(name, kind, model, opus, fast, vision, reasoning, web_search, provider, base_url, checked, context,
-                   check_effort)
+                   check_effort, _limit(table, "requests_at_once", where, MOST_AT_ONCE),
+                   _limit(table, "requests_per_minute", where, MOST_PER_MINUTE))
 
 
 def parse(text: str, path: Path | None = None) -> Config:
@@ -533,6 +574,21 @@ def names_upstreams(path: Path | None = None) -> bool:
     except (OSError, ValueError, UnicodeDecodeError):
         return False
     return data.get("tee_name_upstreams") is True
+
+
+def limits_of(profile: Profile, path: Path | None = None) -> Limits:
+    """The limits on `profile`'s requests as the settings file says now, for a session running on it: a change in the
+    window holds from its next request, and for those waiting. As the session began where the file can't be read, or
+    the profile is another provider's by now, whose limits those are."""
+    try:
+        path = path or config_path()
+        table = tomllib.loads(path.read_text(encoding="utf-8"))["profiles"][profile.name]
+        if _text(table, "provider", str(path), "nanogpt").lower() != profile.provider:
+            return profile.limits
+        return replace(profile, requests_at_once=_limit(table, "requests_at_once", str(path), MOST_AT_ONCE),
+                       requests_per_minute=_limit(table, "requests_per_minute", str(path), MOST_PER_MINUTE)).limits
+    except (OSError, ValueError, LookupError, TypeError, AttributeError, ConfigError):
+        return profile.limits
 
 
 def load(path: Path | None = None) -> Config:

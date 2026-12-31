@@ -651,7 +651,7 @@ async def listing(self):                          # NanoGPT's list, still coming
     (marks / "listing").touch()
     await asyncio.sleep(600)
 
-async def replying(self, path, data, model, asked, size, tier):
+async def replying(self, path, data, model, asked, size, tier, turn=None):
     async def body():                             # a reply on its way, the model still writing
         yield b"event: message_start\\ndata: {{}}\\n\\n"
         (marks / "replying").touch()

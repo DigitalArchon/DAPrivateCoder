@@ -264,6 +264,11 @@ def _check_telemetry(args) -> int:
     return 0
 
 
+def _limits_said(limits: config.Limits) -> str:
+    said = [f"{n} {what}" for n, what in ((limits.at_once, "at once"), (limits.a_minute, "a minute")) if n]
+    return f"requests {', '.join(said)} at most" if said else "no limit on requests"
+
+
 def _status(args) -> int:
     from . import creds, editor, launcher
     cfg = config.load()
@@ -282,7 +287,7 @@ def _status(args) -> int:
                     if p.kind == "tee" else "standard on Chutes: its -TEE models end-to-end encrypted, the others not private")
         print(f"  [{p.name}] {kind}: {p.model} (opus {p.opus_model}, quick {p.fast_model}); "
               f"vision {p.vision_model or 'none'}; reasoning {p.reasoning} (auto mode's checks {p.check_effort}); "
-              f"web search {searches[p.web_search]}")
+              f"web search {searches[p.web_search]}; {_limits_said(p.limits)}")
     try:
         print(f"Claude Code: {launcher.find_claude(cfg.claude)}")
     except launcher.LaunchError as e:
@@ -528,7 +533,9 @@ def _serve(args) -> int:
     p = proxy.Proxy(profile, cfg.base_url, token, log=log, provider_url=cfg.provider_url(profile),
                     gate=allowed.why, reply_gate=allowed.why_replying,
                     # whether to name the provider behind each TEE reply, as the settings file says now
-                    name_upstreams=lambda: config.names_upstreams(cfg.path))
+                    name_upstreams=lambda: config.names_upstreams(cfg.path),
+                    # how many requests go at once and in a minute, as it says now
+                    limits=lambda: config.limits_of(profile, cfg.path))
 
     def ready(port: int) -> None:
         if args.fd is None:
