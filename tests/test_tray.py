@@ -63,10 +63,10 @@ def test_another_users_program_is_told_nothing_and_shows_nothing(monkeypatch):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
         c.settimeout(2)
         c.connect(tray._socket_name())
-        c.sendall(b"show\n")
         try:
+            c.sendall(b"show\n")                                           # it may have hung up already
             said = c.recv(256)
-        except ConnectionResetError:
+        except (ConnectionResetError, BrokenPipeError):
             said = b""
         assert said == b""                                                 # hung up on, untold
     assert asked == []
