@@ -651,9 +651,10 @@ it's down.
 - **A `private/` or `TEE/` model** you pick in a standard session is still sealed, or attested, as
   in those sessions. Once a private model has been used, nothing more of that session goes in the
   clear: everything said so far is in every request.
-- **Images** are described for a model that can't see them by the profile's **Images** model, but
-  only by one at least as protected as the request they are in (a private one for a private
-  model's): without one, the model is told it can't see them.
+- **Images** go as they are to a model that sees them, by its provider's list. For one that can't,
+  they are described by the profile's **Images** model, but only by one that sees, and that is at
+  least as protected as the request they are in (a private one for a private model's): without one,
+  the model is told it can't see them.
 
 ## In your editor
 

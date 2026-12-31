@@ -318,6 +318,67 @@ async def test_a_model_that_sees_gets_images_and_one_that_doesnt_has_them_descri
     assert records[1]["model"] == "private/deepseek-v4-1-flash" and records[1]["usage"]["input"] == 900
 
 
+def picture(model) -> dict:
+    """A request with an image, as Claude Code sends one it read: in a tool's result."""
+    return message(model, messages=[{"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": [bridge.b64_image(PNG)]}]}])
+
+
+def got_the_image(fake) -> bool:
+    return any(part.get("type") == "image_url" for m in fake.calls[-1][1] if isinstance(m["content"], list) for part in m["content"])
+
+
+async def test_a_variant_of_a_model_that_sees_gets_the_image_too():
+    """A model's variant that the list doesn't have ("…:thinking") was taken for one that can't see (until Dec 2026)."""
+    p, fake = make()
+    r = await call(p, "POST", "/v1/messages", picture("private/kimi-k3:thinking"))
+    assert r.status_code == 200 and got_the_image(fake) and not fake.described
+    r = await call(p, "POST", "/v1/messages", picture("private/glm-5-3:thinking"))
+    assert r.status_code == 200 and not got_the_image(fake) and len(fake.described) == 1
+
+
+async def test_a_model_newer_than_the_list_kept_is_looked_up_again_before_its_image_is_described(monkeypatch):
+    """The list is read as the session begins. A model added since that sees had its images described by the helper
+    for as long as the session ran (until Dec 2026)."""
+    p, fake = make()
+    listed, reads = list(CAPS), []
+
+    async def load():
+        reads.append(1)
+        if listed is None:
+            raise httpx.ConnectError("NanoGPT is down")
+        return capabilities.parse(listed)
+    p._caps_loaders["nanogpt"] = load
+    monkeypatch.setattr(proxy_mod, "CAPS_KEPT_SECONDS", 0)                       # as if the list were ten minutes old
+    assert (await call(p, "POST", "/v1/messages", picture("private/glm-5-3"))).status_code == 200
+    assert len(reads) == 1 and len(fake.described) == 1                          # in the list: not read again
+    listed.append({"id": "private/newer", "capabilities": {"vision": True, "tool_calling": True}})
+    assert (await call(p, "POST", "/v1/messages", picture("private/newer"))).status_code == 200
+    assert len(reads) == 2 and got_the_image(fake) and len(fake.described) == 1
+    monkeypatch.setattr(proxy_mod, "CAPS_KEPT_SECONDS", 600)                      # a list just read isn't, for each request
+    for _ in range(2):
+        assert (await call(p, "POST", "/v1/messages", picture("private/unheard-of"))).status_code == 200
+    assert len(reads) == 2 and not got_the_image(fake)
+    monkeypatch.setattr(proxy_mod, "CAPS_KEPT_SECONDS", 0)
+    listed = None                                                                # it can't be read: the one kept stands
+    assert (await call(p, "POST", "/v1/messages", picture("private/unheard-of"))).status_code == 200
+    assert (await call(p, "POST", "/v1/messages", picture("private/newer"))).status_code == 200 and got_the_image(fake)
+
+
+async def test_a_helper_that_cant_see_is_asked_to_describe_nothing(tmp_path):
+    """Set by hand in the settings file, or listed otherwise since: it was sent the image, and what it made up came
+    back as what the image shows (until Dec 2026)."""
+    from dataclasses import replace
+    p, fake = make(replace(PRIVATE, vision_model="private/glm-5-3"), log=UsageLog(tmp_path / "requests.log", "s1"))
+    r = await call(p, "POST", "/v1/messages", picture("private/glm-5-3"))
+    assert r.status_code == 200 and not fake.described and not got_the_image(fake)
+    assert "private/glm-5-3 can't see images either" in json.dumps(fake.calls[-1][1])        # the model is told why
+    vision, _ = read(tmp_path / "requests.log")
+    assert vision["kind"] == "vision" and vision["status"] == "refused" and vision["dispatched"] is False
+    r = await call(p, "POST", "/v1/messages", picture("private/kimi-k3"))                   # one that sees needs no helper
+    assert r.status_code == 200 and got_the_image(fake)
+
+
 async def test_whether_a_model_sees_is_never_guessed_when_nanogpts_list_cant_be_read(tmp_path, monkeypatch):
     log = UsageLog(tmp_path / "requests.log", "s1")
     p, fake = make(log=log)

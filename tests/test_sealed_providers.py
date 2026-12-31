@@ -74,6 +74,36 @@ def sealed_proxy(profile, provider_url, *, key="sk-svc-123456", caps=None, plain
     return p, fake, private_fake
 
 
+@pytest.mark.parametrize("provider", ["tinfoil", "tinfoil-plan"])
+async def test_on_tinfoil_a_model_that_sees_gets_the_image_and_one_that_doesnt_a_description(provider):
+    """With an API key and on a plan alike, by Tinfoil's own list."""
+    from daprivatecoder.llm import anthropic_bridge as bridge
+    p, fake, _ = sealed_proxy(replace(ON_TINFOIL, provider=provider, vision_model="deepseek-v4-1-flash"), TINFOIL)
+    p._plan_client = lambda state: fake
+    sent, described = [], []
+    stream = fake.stream
+
+    def seen(model, messages, *a, **k):
+        sent.append((model, messages))
+        return stream(model, messages, *a, **k)
+
+    async def complete(model, messages, params=None):
+        described.append((model, messages))
+        fake.last_usage = {}
+        return "A terminal with a failing test."
+    fake.stream, fake.complete = seen, complete
+    image = {"type": "tool_result", "tool_use_id": "t1", "content": [bridge.b64_image(b"\x89PNG\r\n\x1a\n fake")]}
+    for model in ("deepseek-v4-1-flash", "glm-5-3"):
+        r = await call(p, "POST", "/v1/messages", message(model, messages=[{"role": "user", "content": [image]}]))
+        assert r.status_code == 200, r.text
+    (sees, native), (blind, told) = sent
+    assert sees == "deepseek-v4-1-flash" and "image_url" in str(native)
+    assert blind == "glm-5-3" and "image_url" not in str(told) and "failing test" in str(told)
+    [(helper, asked)] = described                                  # once, for the one that can't see
+    assert helper == "deepseek-v4-1-flash" and "image_url" in str(asked)
+    await p.aclose()
+
+
 # ---------------------------------------------------------------------- recognised by the address, every way in
 
 @pytest.mark.parametrize("provider, address", [

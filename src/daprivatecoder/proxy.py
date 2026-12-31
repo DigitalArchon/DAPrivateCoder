@@ -90,6 +90,8 @@ MODEL_LIST_SECONDS = 2.5
 # a provider's model list: how long it may take, and how soon it's asked for again after it couldn't be read
 CAPS_SECONDS = 20
 CAPS_RETRY_SECONDS = 30
+# how old the list kept may be when it lacks a model asked for: older, and it is read again (Proxy.sees)
+CAPS_KEPT_SECONDS = 600
 # the proxy's server is given this long to start
 START_SECONDS = 30
 # a request still under way as the proxy stops (its Claude Code gone, a signal) is answered there and then
@@ -861,6 +863,7 @@ class Proxy:
             self._caps_loaders[self.provider] = provider_capabilities_loader or self._listing
         self._list_private = private_lister or (lambda: list_private_models(self.base_url, self._client(self.base_url)))
         self._caps: dict[str, dict | None] = {}
+        self._caps_at: dict[str, float] = {}           # provider -> when its list was last read
         self._caps_failed: dict[str, float] = {}       # provider -> when its list last couldn't be read
         self._caps_lock = asyncio.Lock()
         # one enclave a session: its attestation, and the prompt cache's secret (llm/private_mode.py)
@@ -1159,22 +1162,40 @@ class Proxy:
                 if caps == {}:                       # read, but nothing in it: not kept either
                     self._caps_failed[provider] = time.monotonic()
                     return {}
-                self._caps[provider] = caps
+                self._caps[provider], self._caps_at[provider] = caps, time.monotonic()
             return self._caps[provider]
 
     async def sees(self, model: str, tier: str = "private") -> bool:
         """Whether `model` reads images itself (they go to it as they are) or has them described by
         the vision helper. Without its provider's list it isn't known, and a model that sees mustn't be
         given descriptions, nor one that doesn't images: Claude Code is told to ask again. A provider
-        that lists nothing of what its models do: described."""
-        caps = await self.capabilities(self._provider_of(model))
+        that lists nothing of what its models do: described. A model the list doesn't have may be newer than
+        the list, read as the session began: it is read again before the model is taken for one that can't see."""
+        provider = self._provider_of(model)
+        caps = await self.capabilities(provider)
         if caps is None:
             return False
         if not caps:
             raise Refused(503, f"{NAMES[self._provider_of(model)]}'s list of models couldn't be read, so it isn't known "
                                f"whether {model} sees images: nothing was sent. Claude Code asks again.", "api_error",
                           retry=True)
-        return bool((capabilities.lookup(caps, model) or {}).get("vision"))
+        sees = capabilities.vision(caps, model)
+        if sees is None:
+            sees = capabilities.vision(await self._listed_again(provider), model)
+        return bool(sees)
+
+    async def _listed_again(self, provider: str) -> dict:
+        """The provider's list, read again if the one kept is CAPS_KEPT_SECONDS old; the one kept when it can't be."""
+        async with self._caps_lock:
+            if time.monotonic() - self._caps_at.get(provider, 0.0) >= CAPS_KEPT_SECONDS:
+                self._caps_at[provider] = time.monotonic()
+                try:
+                    caps = await asyncio.wait_for(self._caps_loaders[provider](), CAPS_SECONDS)
+                except Exception:  # noqa: BLE001 - the list kept, then
+                    caps = None
+                if caps:
+                    self._caps[provider] = caps
+            return self._caps.get(provider) or {}
 
     def _service_field(self, model: str) -> dict:
         """Who sealed a request for `model`, where another than NanoGPT's Private Mode did ("tinfoil", "chutes"): for
@@ -1397,6 +1418,13 @@ class Proxy:
         attested again before its next request."""
         model = self.profile.vision_model
         tier = self.tier(model)
+        if capabilities.vision(await self.capabilities(self._provider_of(model)) or {}, model) is False:
+            # chosen by hand in the settings file, or its provider's list says otherwise now: a model that can't see
+            # either has nothing to describe. (One no list speaks of is asked: a provider of your own's says nothing.)
+            why = f"{model} can't see images either: choose another for Images in DA Private Coder's settings"
+            self._record("vision", model=model, tier=tier, status="refused", error=why, dispatched=False,
+                         **self._service_field(model))
+            raise ProviderError(why)
         messages = [{"role": "system", "content": VISION_PROMPT},
                     {"role": "user", "content": [
                         {"type": "text", "text": "What the assistant is doing: " + (context.strip() or "(not said)")},

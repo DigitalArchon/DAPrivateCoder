@@ -151,6 +151,16 @@ def lookup(caps: dict[str, dict], model_id: str) -> dict | None:
     return caps[twins[0]] if twins else None
 
 
+def vision(caps: dict[str, dict], model_id: str) -> bool | None:
+    """Whether `model_id` sees images, by its provider's list; None when the list doesn't say. A variant the list
+    doesn't have ("…:thinking", "…:online") sees what its model sees: the suffix says how it runs."""
+    for name in dict.fromkeys((model_id, model_id.partition(":")[0])):
+        found = lookup(caps, name)
+        if found is not None:
+            return bool(found.get("vision"))
+    return None
+
+
 def cost(caps: dict | None, usage: dict, private: bool) -> float | None:
     """What these tokens cost at the model's listed prices (None: its prices aren't known).
     `usage` is tokens by kind: input (not cached), cache_read, output."""

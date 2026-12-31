@@ -221,7 +221,9 @@ A provider that won't take it back is asked again without it, from then on (the 
 never goes to a Claude model: Anthropic's API takes only its own thinking.
 
 A model that sees images (Kimi K3.1 Pro, DeepSeek V4.1 Flash) gets them as they are. Only one that
-doesn't (GLM-5.3) has them described, by the **Images** model, also a private one.
+doesn't (GLM-5.3) has them described, by the **Images** model, also a private one. It is the same on
+every provider, by the provider's own list of what its models can do; a model newer than the list
+the session has is looked up again first.
 
 ## Tinfoil and Chutes (preliminary)
 
