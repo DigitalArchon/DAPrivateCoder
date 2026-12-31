@@ -6,6 +6,11 @@ each session as its folder says: a folder chosen here (or one inside it, the nea
 counting), on that folder's profile; any other folder as `other` says: Claude as usual (""), or a
 profile. So some windows run on Anthropic's models as usual while others run private.
 
+A folder can be chosen for itself alone (`only`), which is how opening one in the editor from the window lists it: a
+folder holding every project, opened as Private, had turned each of their windows Private with it (until Dec 31 2026). A
+worktree Claude Code made in such a folder is still that folder's (WORKTREES): its sessions start there, and would
+have left a private project for Claude as usual.
+
 Kept light: the launcher reads it for every session the editor starts."""
 
 from __future__ import annotations
@@ -18,6 +23,9 @@ from pathlib import Path
 from . import config
 from .config import config_dir, made
 
+# where Claude Code makes a project's worktrees, in the project
+WORKTREES = os.path.join(".claude", "worktrees")
+
 
 class FoldersError(Exception):
     """The folders' file can't be read: nothing starts on a guess."""
@@ -27,6 +35,12 @@ class FoldersError(Exception):
 class Folders:
     folders: dict[str, str] = field(default_factory=dict)   # folder (absolute) -> the profile it runs on
     other: str = ""                                         # every other folder: "" (Claude as usual) or a profile
+    only: frozenset[str] = frozenset()                      # those of `folders` chosen without the folders inside them
+
+    def covers(self, folder: str, here: str) -> bool:
+        """Whether `folder`, one of those chosen, says how a session in `here` (a real path) runs."""
+        inside = os.path.join(folder, WORKTREES) if folder in self.only else folder
+        return here == folder or here.startswith(inside.rstrip(os.sep) + os.sep)
 
 
 def path() -> Path:
@@ -48,18 +62,21 @@ def load() -> Folders:
         data = json.loads(text)
         chosen = data.get("folders") or {}
         other = data.get("other") or ""
+        only = data.get("only") or []
         if not (isinstance(chosen, dict) and isinstance(other, str)
+                and isinstance(only, list) and all(isinstance(k, str) for k in only)
                 and all(isinstance(k, str) and isinstance(v, str) and v for k, v in chosen.items())):
             raise ValueError("not as written")
     except (ValueError, AttributeError) as e:
         raise FoldersError(f"{path()} isn't as DA Private Coder writes it ({e}): fix or delete it.") from None
-    return Folders(dict(chosen), other)
+    return Folders(dict(chosen), other, frozenset(only) & frozenset(chosen))
 
 
 def save(f: Folders) -> None:
     p = path()
     made(p.parent)
-    config.write_private(p, json.dumps({"folders": dict(sorted(f.folders.items())), "other": f.other}, indent=2) + "\n")
+    config.write_private(p, json.dumps({"folders": dict(sorted(f.folders.items())), "only": sorted(f.only),
+                                         "other": f.other}, indent=2) + "\n")
 
 
 def choice(f: Folders, cwd: str, resolved: bool = False) -> tuple[str, str]:
@@ -71,20 +88,22 @@ def choice(f: Folders, cwd: str, resolved: bool = False) -> tuple[str, str]:
     here = os.path.normpath(cwd) if resolved else norm(cwd)
     best = ""
     for folder in f.folders:
-        if (here == folder or here.startswith(folder.rstrip(os.sep) + os.sep)) and len(folder) > len(best):
+        if f.covers(folder, here) and len(folder) > len(best):
             best = folder
     return (f.folders[best], best) if best else (f.other, "")
 
 
-def with_folder(f: Folders, folder: str, profile: str, resolved: bool = False) -> Folders:
-    """`f` with `folder` on `profile` ("": not chosen any more). `resolved`: `folder` is its real path already
-    (shares.look's, asked in a process of its own), not looked up again here."""
+def with_folder(f: Folders, folder: str, profile: str, resolved: bool = False, only: bool | None = None) -> Folders:
+    """`f` with `folder` on `profile` ("": not chosen any more), for itself alone (`only`) or with the folders inside
+    it; None leaves one already chosen as it is, and takes a new one with those inside. `resolved`: `folder` is its
+    real path already (shares.look's, asked in a process of its own), not looked up again here."""
     key = os.path.normpath(folder) if resolved else norm(folder)
     chosen = dict(f.folders)
     chosen.pop(key, None)
+    alone = key in f.only if only is None else only
     if profile:
         chosen[key] = profile
-    return Folders(chosen, f.other)
+    return Folders(chosen, f.other, f.only | {key} if profile and alone else f.only - {key})
 
 
 def any_on(f: Folders) -> bool:

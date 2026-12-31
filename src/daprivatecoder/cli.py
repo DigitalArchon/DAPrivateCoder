@@ -20,6 +20,7 @@ import getpass
 import os
 import secrets
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from . import __version__, config, providers
@@ -162,7 +163,8 @@ def _kind_words(profile: str) -> str:
 def _folders_said() -> str:
     from . import folders
     f = folders.load()
-    lines = [f"  {folder}: {_kind_words(profile)}" for folder, profile in sorted(f.folders.items())]
+    lines = [f"  {folder}{' (this folder only)' if folder in f.only else ''}: {_kind_words(profile)}"
+             for folder, profile in sorted(f.folders.items())]
     lines.append(f"  every other folder: {_kind_words(f.other)}")
     return "\n".join(lines)
 
@@ -183,7 +185,7 @@ def _editor(args) -> int:
             raise CliError(f"{e} Nothing was changed.") from None
         if not is_dir:
             raise CliError(f"{args.which} isn't a folder.")
-        folders.save(folders.with_folder(folders.load(), real, profile, resolved=True))
+        folders.save(folders.with_folder(folders.load(), real, profile, resolved=True, only=args.only))
         print(f"Claude Code in {real} runs on {_kind_words(profile)}, in a new conversation, "
               "wherever the editor's switch is on.\n" + _folders_said())
         return 0
@@ -201,8 +203,7 @@ def _editor(args) -> int:
         other = "" if args.other == "usual" else args.other
         if other:
             config.load().profile(other)                 # said now if there's no such profile
-        f = folders.load()
-        folders.save(folders.Folders(f.folders, other))
+        folders.save(replace(folders.load(), other=other))
     wrapper = editor.wrapper_path() if args.action == "on" else None
     # the folders' file read before any editor is changed: one that can't be read stopped `editor on` after it had
     # switched every editor on, with a traceback (until Nov 2026)
@@ -614,6 +615,8 @@ def _parser() -> argparse.ArgumentParser:
                    "usual: Claude as usual)")
     e.add_argument("--profile", dest="other", help="on: how every folder not chosen runs (private, tee, standard, "
                    "or usual: the default)")
+    e.add_argument("--only", action=argparse.BooleanOptionalAction, help="folder: this folder only, or (--no-only) the "
+                   "folders inside it too, as a new one is unless you say")
     e.set_defaults(func=_editor)
     sub.add_parser("status", help="what is set up here").set_defaults(func=_status)
     sub.add_parser("check-telemetry", help="whether anything here could send telemetry (it says what, if so)") \

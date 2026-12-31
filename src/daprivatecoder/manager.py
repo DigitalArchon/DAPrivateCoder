@@ -236,7 +236,8 @@ class Manager:
                                    "mode": editor.profile_of(value), "opens": editor.open_command(name) is not None})
         try:
             chosen = folders.load()
-            out["folders"] = {"list": [{"folder": f, "profile": p} for f, p in sorted(chosen.folders.items())],
+            out["folders"] = {"list": [{"folder": f, "profile": p, "only": f in chosen.only}
+                                       for f, p in sorted(chosen.folders.items())],
                               "other": chosen.other, "error": ""}
         except folders.FoldersError as e:
             out["folders"] = {"list": [], "other": "", "error": str(e)}
@@ -470,9 +471,9 @@ class Manager:
             raise UserError(f"{name}'s Claude Code already runs through another program ({value}): it was left as it is.")
         editor.switch(path, editor.wrapper_path() if on else None)
 
-    def set_folder(self, folder: str, profile: str) -> None:
-        """How the editor's Claude Code runs in `folder` (and the folders in it): on `profile`, or as
-        usual (""). The folder is looked at before the change is made, never while it is (_writes)."""
+    def set_folder(self, folder: str, profile: str, only: bool | None = None) -> None:
+        """How the editor's Claude Code runs in `folder`: on `profile`, or as usual (""); in the folders inside it
+        too, or not (`only`; None: as it is listed now, a new one with them). The folder is looked at before the change is made, never while it is (_writes)."""
         folder = os.path.expanduser((folder or "").strip())
         if profile:
             config.load().profile(profile)                 # said now if there's no such profile
@@ -481,7 +482,7 @@ class Manager:
                 raise UserError(f"{folder or 'That'} isn't a folder.")
         else:
             real = self._listed_as(folder)
-        self._choose(real, profile)
+        self._choose(real, profile, only)
 
     def _listed_as(self, folder: str) -> str:
         """The folders' list's own name for `folder`, to take it off: as the list has it (the window's ×, which names
@@ -494,17 +495,22 @@ class Manager:
             return os.path.normpath(os.path.abspath(folder))
 
     @_writes
-    def _choose(self, real: str, profile: str) -> None:
-        """The folders' list with `real` (a real path) on `profile` ("": off it)."""
-        folders.save(folders.with_folder(self._folders(), real, profile, resolved=True))
+    def _choose(self, real: str, profile: str, only: bool | None = None, new_only: bool = False) -> bool:
+        """The folders' list with `real` (a real path) on `profile` ("": off it); `only` as set_folder's, and `new_only`
+        what it is for one not listed yet. Whether the choice reaches the folders inside it."""
+        f = self._folders()
+        if only is None and real not in f.folders:
+            only = new_only
+        f = folders.with_folder(f, real, profile, resolved=True, only=only)
+        folders.save(f)
+        return real in f.folders and real not in f.only
 
     @_writes
     def set_other(self, profile: str) -> None:
         """How the editor's Claude Code runs in every folder not chosen: as usual (""), or on `profile`."""
         if profile:
             config.load().profile(profile)
-        f = self._folders()
-        folders.save(folders.Folders(f.folders, profile))
+        folders.save(replace(self._folders(), other=profile))
 
     @staticmethod
     def _folders() -> folders.Folders:
@@ -513,10 +519,12 @@ class Manager:
         except folders.FoldersError as e:
             raise UserError(str(e)) from None
 
-    def open_in_editor(self, name: str, folder: str, profile: str, popen=None) -> None:
+    def open_in_editor(self, name: str, folder: str, profile: str, popen=None) -> bool:
         """`folder` in editor `name`, its Claude Code on `profile`: the folder chosen so, the editor's switch
-        on, and the editor opened on it. The folder is looked at first, in a process of its own, and no change
-        waits on it (_writes)."""
+        on, and the editor opened on it. It is chosen for itself alone: other windows, on folders inside it, stay as
+        they are. One listed already with the folders inside it keeps them (they would leave a private kind
+        unasked): returned, whether it does, for the window to say. The folder is looked at first, in a process of
+        its own, and no change waits on it (_writes)."""
         folder = os.path.expanduser((folder or "").strip())
         if not folder:
             raise UserError("Choose the folder to work in first.")
@@ -529,13 +537,14 @@ class Manager:
             raise UserError(f"{name} couldn't be found here to open it.")
         if profile:
             config.load().profile(profile)                 # said now if there's no such profile
-        self._choose(real, profile)
+        reaches = self._choose(real, profile, new_only=True)
         self.set_editor(name, True)
         import subprocess
         # the user's editor, with the user's own environment (hostenv.user_env: not the app's sealed one)
         (popen or subprocess.Popen)([*command, folder], env=hostenv.user_env(), stdin=subprocess.DEVNULL,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self._remember(folder)
+        return reaches
 
     @_writes
     def _remember(self, folder: str) -> None:

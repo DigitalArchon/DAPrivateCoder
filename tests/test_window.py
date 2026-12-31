@@ -654,6 +654,57 @@ async def test_a_password_in_a_providers_address_is_kept_in_the_keyring_and_neve
     assert status >= 400 and "hunter2" not in said["error"] and "llm.example" in said["error"]
 
 
+async def test_opening_a_folder_leaves_the_windows_on_folders_inside_it_as_they_are(window, tmp_path, monkeypatch):
+    """The folder that holds every project, opened as Private from Start, turned each project's window Private too
+    (Dec 31 2026). One listed with the folders inside it keeps them, and that is said."""
+    from daprivatecoder import folders
+    app, *_ = window
+    monkeypatch.setattr(editor, "open_command", lambda name: ["/usr/bin/codium"])
+    monkeypatch.setattr("subprocess.Popen", lambda argv, **kw: None)
+    everything, chosen, other = tmp_path / "docs", tmp_path / "docs" / "chosen", tmp_path / "docs" / "other"
+    chosen.mkdir(parents=True), other.mkdir()
+
+    def runs(folder):
+        return folders.choice(folders.load(), str(folder))[0]
+    await call(app, "POST", "/api/open-editor", {"name": "VSCodium", "folder": str(chosen), "profile": "standard"})
+    st = (await call(app, "POST", "/api/open-editor", {"name": "VSCodium", "folder": str(everything), "profile": "private"}))[1]
+    assert st["opened_with_inside"] is False
+    assert (runs(everything), runs(chosen), runs(other)) == ("private", "standard", "")
+    # Claude Code's worktrees in a folder are that folder's: a private project's never run as usual
+    assert runs(everything / ".claude" / "worktrees" / "fix") == "private" and runs(everything / ".claude") == ""
+    # what every other folder runs, changed, leaves how each is listed
+    await call(app, "POST", "/api/folder", {"other": "tee"})
+    assert (runs(everything), runs(other)) == ("private", "tee")
+    await call(app, "POST", "/api/folder", {"other": ""})
+    # ticked in the list, it reaches them, and opening it again leaves it so, and says so
+    await call(app, "POST", "/api/folder", {"folder": str(everything), "profile": "private", "only": False})
+    assert runs(other) == "private"
+    st = (await call(app, "POST", "/api/open-editor", {"name": "VSCodium", "folder": str(everything), "profile": "tee"}))[1]
+    assert st["opened_with_inside"] is True and (runs(other), runs(chosen)) == ("tee", "standard")
+    # taken off the list and opened anew, it is on its own again; added in the list, with those inside, as before
+    await call(app, "POST", "/api/folder", {"folder": str(everything), "profile": ""})
+    assert runs(other) == "" and folders.load().only == {str(chosen)}
+    await call(app, "POST", "/api/folder", {"folder": str(everything), "profile": "private"})
+    assert runs(other) == "private"
+
+
+def test_a_folders_file_from_before_reaches_the_folders_inside_as_it_did(ring):
+    from daprivatecoder import cli, folders
+    folders.path().parent.mkdir(parents=True, exist_ok=True)
+    folders.path().write_text('{"folders": {"/p": "private"}, "other": ""}')
+    assert folders.load().only == frozenset() and folders.choice(folders.load(), "/p/in", resolved=True)[0] == "private"
+    folders.save(folders.load())
+    assert folders.choice(folders.load(), "/p/in", resolved=True)[0] == "private"
+    # and the command says which it is
+    here = str(folders.path().parent)
+    assert cli.main(["editor", "folder", here, "private", "--only"]) == 0 and folders.load().only == {here}
+    assert cli.main(["editor", "folder", here, "tee"]) == 0 and folders.load().only == {here}
+    assert cli.main(["editor", "folder", here, "tee", "--no-only"]) == 0 and not folders.load().only
+    folders.path().write_text('{"folders": {}, "other": "", "only": "/p"}')
+    with pytest.raises(folders.FoldersError):
+        folders.load()
+
+
 async def test_some_folders_on_da_private_coder_in_the_editor_the_rest_as_usual(window, tmp_path, monkeypatch):
     """Windows can differ: a folder chosen runs on its kind of session in the editor, any other as
     usual (or as `other` says); Open in VSCodium chooses the folder, switches the editor on, opens it."""
@@ -667,7 +718,10 @@ async def test_some_folders_on_da_private_coder_in_the_editor_the_rest_as_usual(
     monkeypatch.setattr("subprocess.Popen", lambda argv, **kw: opened.append((argv, kw)))
     st = (await call(app, "POST", "/api/open-editor", {"name": "VSCodium", "folder": str(private), "profile": "private"}))[1]
     assert opened[-1][0] == ["/usr/bin/codium", str(private)] and opened[-1][1]["start_new_session"]
-    assert st["editors"][0]["state"] == "on" and st["folders"]["list"] == [{"folder": str(private), "profile": "private"}]
+    assert st["editors"][0]["state"] == "on" and st["folders"]["list"] == [
+        {"folder": str(private), "profile": "private", "only": True}] and st["opened_with_inside"] is False
+    assert folders.choice(folders.load(), str(private / "sub")) == ("", "")        # opened: that folder alone
+    st = (await call(app, "POST", "/api/folder", {"folder": str(private), "profile": "private", "only": False}))[1]
     st = (await call(app, "POST", "/api/folder", {"folder": str(tee), "profile": "tee"}))[1]
     assert [f["profile"] for f in st["folders"]["list"]] == ["private", "tee"]
     f = folders.load()

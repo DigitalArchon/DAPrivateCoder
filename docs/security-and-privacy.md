@@ -647,7 +647,9 @@ The window's switch for VSCodium or VS Code sets Claude Code's process wrapper i
 settings (`claudeCode.claudeProcessWrapper`) to DA Private Coder's `claude-editor`, after keeping a
 copy of the settings file beside it. A folder you chose then runs its Claude Code on DA Private
 Coder; any other folder's Claude Code is started exactly as the editor would start it, with nothing
-of DA Private Coder's in it, whether DA Private Coder is open or not. A conversation keeps the kind
+of DA Private Coder's in it, whether DA Private Coder is open or not. Each folder is chosen with the
+folders inside it or on its own; one you open from the window is chosen on its own, and Claude Code's
+worktrees in it (`.claude/worktrees`) run as it does. A conversation keeps the kind
 it started with: if its folder's choice changes, or the switch is turned off, it stops at its next
 request, saying why. **Running now** lists each session on DA Private Coder, what it runs on, where its
 last answer came from and how, the requests refused on this computer since (nothing sent), and which

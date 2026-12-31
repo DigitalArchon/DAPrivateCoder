@@ -104,14 +104,15 @@ the rest stay normal Claude Code, on Anthropic's servers with your own settings.
 **Claude Code in VSCodium and VS Code** section has:
 
 - a **Turn on** / **Turn off** switch for each editor;
-- the list of **Folders** that use DA Private Coder, each set to Private, TEE or Standard. A listed
-  folder includes the folders inside it. **Add** puts a folder on the list (as Private), and **×**
-  takes it off;
+- the list of **Folders** that use DA Private Coder, each set to Private, TEE or Standard, with the
+  folders inside it (**folders inside too**) or on its own. **Add** puts a folder on the list (as
+  Private, with the folders inside it), and **×** takes it off;
 - **All other folders**: normal Claude Code by default, or one of the three kinds.
 
 **Open in VSCodium** (or VS Code) in **Start Claude Code** does all of this in one step: it puts the
-folder on the list as the kind chosen there, turns DA Private Coder on in that editor, and opens the
-folder.
+folder on the list as the kind chosen there, on its own, turns DA Private Coder on in that editor, and
+opens the folder. Windows open on other folders stay as they are, on folders inside it too, unless it
+was on the list already with **folders inside too** ticked.
 
 The switch is for the whole editor, because the extension reads its process wrapper
 (`claudeCode.claudeProcessWrapper`) only from your user settings. When it's on, DA Private Coder's
@@ -416,7 +417,7 @@ session needs DA Private Coder open.
 | `claude-private [args]` | Claude Code on the private profile; any of `claude`'s arguments work |
 | `daprivatecoder claude [--profile NAME] [args]` | Claude Code on a profile: `tee` and `standard` aren't end-to-end encrypted |
 | `daprivatecoder editor on\|off\|status [vscodium\|code] [--profile NAME\|usual]` | The switch for Claude Code in the editor; with `--profile`, how any folder not chosen runs |
-| `daprivatecoder editor folder PATH private\|tee\|standard\|usual` | How Claude Code in the editor runs in a folder (and the folders in it) |
+| `daprivatecoder editor folder PATH private\|tee\|standard\|usual [--only]` | How Claude Code in the editor runs in a folder and the folders in it, or, with `--only`, in that folder alone |
 | `daprivatecoder key set\|clear\|status [--provider chutes\|tinfoil\|openrouter\|anthropic\|custom]` | An API key, in your keyring (GNOME Keyring or KWallet): NanoGPT's unless said |
 | `daprivatecoder tinfoil-plan sign-in\|sign-out\|status` | A Tinfoil Pro or Ultra plan's sign-in, for private sessions on it |
 | `daprivatecoder check [--profile NAME]` | Attest the enclaves (a TEE profile's models too); list the models, their prices, and any your profile uses that are gone |

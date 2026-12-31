@@ -121,7 +121,7 @@ async function act(method, path, body, said) {
     const n = ++S.asked;
     try { st = await api(method, path, body); } catch (e) { render(); throw e; }
     if (st && st.version) take(n, st);
-    if (said) toast(said, "ok", 3000);
+    if (said) toast(typeof said === "function" ? said(st) : said, "ok", 3000);
     return true;
   });
 }
@@ -347,7 +347,9 @@ function startSection(st) {
     `Starting Claude Code in a terminal, on ${kindModels(kind)}.`));
   // the folder in the editor, its Claude Code on this kind of session; other folders stay as they are
   const openIn = (e, f) => once(`open:${e.name}`, () => act("POST", "/api/open-editor", { name: e.name, folder: f, profile: kind },
-    `Opening in ${e.name}. Claude Code in this folder now uses ${kindModels(kind)}. `
+    // one listed with the folders inside it keeps them (manager.open_in_editor): said, since their windows change too
+    (now) => `Opening in ${e.name}. Claude Code in this folder${now.opened_with_inside ? " and the folders inside it" : ""} `
+    + `now uses ${kindModels(kind)}. `
     + "If a conversation was already open there, start a new one."));
   const editorsHere = (st.editors || []).filter((e) => e.opens && e.state !== "other");
   const folder = h("input", { type: "text", class: "mono folder", value: S.folder,
@@ -1097,6 +1099,10 @@ function editorSection(st) {
     h("select", { class: "inline", onchange: (e) => set({ folder: x.folder, profile: e.target.value },
       `Saved. New conversations in this folder use ${modelsOf(e.target.value)}.`) },
       profileChoices(x.profile)),
+    h("label", { class: "tick small", title: "Ticked: every folder inside this one that isn't listed itself runs the same way. "
+      + "Not ticked: this folder only." }, h("input", { type: "checkbox", checked: !x.only,
+      onchange: (e) => set({ folder: x.folder, profile: x.profile, only: !e.target.checked },
+        e.target.checked ? "Saved. The folders inside it run the same way." : "Saved. It applies to this folder only.") }), "folders inside too"),
     h("button", { class: "small ghost", title: `Remove from the list. This folder then uses ${kindName(f.other)}, like all other folders.`,
       onclick: () => set({ folder: x.folder, profile: "" },
         `Removed. New conversations there use ${f.other ? modelsOf(f.other) : "normal Claude Code"}, like all other folders.`) }, "×")));
@@ -1122,7 +1128,8 @@ function editorSection(st) {
 
   const on = st.editors.some((e) => e.state === "on" && e.mode === PER_FOLDER);
   return h("div", { class: "section" }, h("h3", {}, `Claude Code in ${names.join(" and ")}`),
-    h("p", { class: "lead" }, "Choose which folders' Claude Code uses DA Private Coder. A listed folder includes the folders inside it. "
+    h("p", { class: "lead" }, "Choose which folders' Claude Code uses DA Private Coder, each with the folders inside it or on its own. "
+      + "A folder opened from Start Claude Code is listed on its own. "
       + "Turn DA Private Coder on in each editor for the list to apply there."),
     switches,
     f.error ? h("div", { class: "warnbox" }, f.error) : null,

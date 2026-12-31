@@ -247,13 +247,15 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
         if "other" in body:
             await in_thread(manager.set_other, str(body.get("other") or ""))
         else:
-            await in_thread(manager.set_folder, str(body.get("folder") or ""), str(body.get("profile") or ""))
+            await in_thread(manager.set_folder, str(body.get("folder") or ""), str(body.get("profile") or ""),
+                            body["only"] if isinstance(body.get("only"), bool) else None)
         return await in_thread(manager.state)
 
     async def open_editor(request, body):
-        await in_thread(manager.open_in_editor, str(body.get("name") or ""), str(body.get("folder") or ""),
-                        str(body.get("profile") or "private"))
-        return await in_thread(manager.state)
+        reaches = await in_thread(manager.open_in_editor, str(body.get("name") or ""), str(body.get("folder") or ""),
+                                  str(body.get("profile") or "private"))
+        # whether the folders inside it run so too, as it is listed: said once it is opened
+        return {**await in_thread(manager.state), "opened_with_inside": reaches}
 
     async def profile(request, body):
         await in_thread(manager.save_profile, str(body.get("profile") or "private"), body.get("fields") or {})
