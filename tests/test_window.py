@@ -679,7 +679,12 @@ async def test_opening_a_folder_leaves_the_windows_on_folders_inside_it_as_they_
     # ticked in the list, it reaches them, and opening it again leaves it so, and says so
     await call(app, "POST", "/api/folder", {"folder": str(everything), "profile": "private", "only": False})
     assert runs(other) == "private"
-    st = (await call(app, "POST", "/api/open-editor", {"name": "VSCodium", "folder": str(everything), "profile": "tee"}))[1]
+    body = {"name": "VSCodium", "folder": str(everything), "profile": "tee"}
+    pending = (await call(app, "POST", "/api/open-editor", body))[1]
+    assert pending["confirm_scope"] == {"folder": str(everything), "previous": "private", "profile": "tee"}
+    assert runs(other) == "private"
+    st = (await call(app, "POST", "/api/open-editor", {**body, "confirmation": pending["confirm_scope"]}))[1]
+    assert st["folder_inheritance"][str(chosen)] == ["tee", str(everything)]
     assert st["opened_with_inside"] is True and (runs(other), runs(chosen)) == ("tee", "standard")
     # taken off the list and opened anew, it is on its own again; added in the list, with those inside, as before
     await call(app, "POST", "/api/folder", {"folder": str(everything), "profile": ""})

@@ -11,6 +11,7 @@ import json
 import os
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from pathlib import Path
 
@@ -54,6 +55,12 @@ def _sent(record: dict) -> str:
     partial privacy), "tee" (to an attested enclave, through NanoGPT's gateway), "clear", or "" (it didn't: refused
     here first). A request the proxy
     sent says which (its tier, or before there were TEE sessions, "sealed"); one it refused doesn't."""
+    # Earlier plan logs recorded the intended tier even for these local refusals.
+    if ("dispatched" not in record and record.get("provider") == "tinfoil-plan" and not record.get("sealing")
+            and record.get("status") != 200 and "nothing was sent" in str(record.get("error", "")).lower()):
+        return ""
+    if record.get("dispatched") is False:
+        return ""
     kind = record.get("kind")
     if kind == "search":
         return "" if record.get("status") == "refused" else "clear"
@@ -165,6 +172,7 @@ class Manager:
         # Tinfoil's proxy, run for every session on a plan (tinfoil_helper.py), and what is being done to set it up
         # (_proxy_step): what ends its thread, what ends the wait for it, and how far it is, for the window
         self.proxy = tinfoil_helper.Runner()
+        self._proxy_lock = threading.Lock()
         self._step_stop: threading.Event | None = None
         self._step_stopped: asyncio.Event | None = None
         self._step = {"step": "", "got": 0, "page": ""}
@@ -247,6 +255,9 @@ class Manager:
                                    "mode": editor.profile_of(value), "opens": editor.open_command(name) is not None})
         try:
             chosen = folders.load()
+            out["folder_inheritance"] = {
+                f: folders.choice(folders.with_folder(chosen, f, "", resolved=True), f, resolved=True)
+                for f in chosen.folders}
             out["folders"] = {"list": [{"folder": f, "profile": p, "only": f in chosen.only}
                                        for f, p in sorted(chosen.folders.items())],
                               "other": chosen.other, "error": ""}
@@ -256,12 +267,13 @@ class Manager:
         out["usage"] = self.usage()
         out["tee_upstreams_note"] = config.TEE_UPSTREAMS_NOTE          # beside its switch, in Enclave checks
         out["attestation"] = self.last_attestation()
-        out["tinfoil_attestation"] = self.last_attestation("tinfoil")
         # the service each window profile's address is ("tinfoil", "chutes", ""), whichever provider names it
         out["services"] = {name: providers.service_at(cfg.provider_url(p)) for name, p in cfg.profiles.items()
                            if name in SESSIONS} if cfg else {}
         out["tee_attestations"] = self.tee_attestations()
-        out["proxy"] = proxy = self.proxy_state()
+        out["proxy"] = proxy = self.proxy_state(out["sessions"])
+        plan = bool(cfg and cfg.profile("private").provider == "tinfoil-plan")
+        out["tinfoil_attestation"] = proxy["attestation"] if plan else self.last_attestation("tinfoil")
         # whether a session of each kind can start: Claude Code, and the key its models need (on a Tinfoil plan, its
         # sign-in, and Tinfoil's proxy running: a session waits for one that is starting)
         base = bool(cfg) and bool(out["claude"]["path"])
@@ -336,15 +348,20 @@ class Manager:
         return {"today": round(spent_today, 4), "month": round(spent_month, 4), "requests_today": asked_today,
                 "last": rows[-SHOWN:][::-1], "log": str(config.state_dir() / "requests.log")}
 
-    def last_attestation(self, service: str = "") -> dict | None:
-        """The last attestation of NanoGPT's Private Mode enclave that held (or with `service` "tinfoil", of
-        Tinfoil's router, reached directly)."""
+    def last_attestation(self, service: str = "", since: int | None = None) -> dict | None:
+        """Latest result for this route and, for the plan, this particular proxy run."""
         found = None
         for r in usagelog.read(config.state_dir() / "requests.log"):
-            if r.get("kind") == "attested" and not r.get("error") and (r.get("service") or "") == service:
+            if r.get("kind") != "attested" or (r.get("service") or "") != service:
+                continue
+            if since is not None and r.get("since", 0) != since:
+                continue
+            if service or not r.get("error"):
                 found = r
         if not found:
             return None
+        if found.get("error"):
+            return {"t": found.get("t"), "error": str(found["error"])[:300]}
         # the suite its key seals with: a line logged before Dec 2026 names none, and was X25519 (the relay's key, and
         # Tinfoil's direct path's until its V3 attestation)
         sealing = found.get("sealing") if isinstance(found.get("sealing"), str) and found.get("sealing") else "x25519"
@@ -426,7 +443,29 @@ class Manager:
 
     # ------------------------------------------------------------------ Tinfoil's proxy
 
-    def proxy_state(self) -> dict:
+    @staticmethod
+    def _plan_sessions() -> list[dict]:
+        """Only the live session files, without probing editors or the keyring."""
+        from . import launcher
+        result = []
+        old = None
+        for _, path in launcher.live_sessions():
+            try:
+                info = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(info, dict):
+                continue
+            if "provider" not in info:  # sessions opened by an earlier window
+                if old is None:
+                    old = {r.get("session"): r.get("provider") for r in usagelog.read(config.state_dir() / "requests.log")
+                           if r.get("kind") == "session"}
+                info["provider"] = old.get(info.get("session"))
+            if info.get("provider") == "tinfoil-plan":
+                result.append(info)
+        return result
+
+    def proxy_state(self, sessions=None, *, include_check=True) -> dict:
         """Tinfoil's proxy, for the window: whether it is `installed` (or the `problem` that keeps it from being: this
         computer's processor), what its sign-in `pays` with, whether it runs (`run`, `url`, `why`: Runner.state) and at
         its `usual` port, and what is being done to set it up: the `step`, how much of the download is here (`got` of
@@ -438,10 +477,33 @@ class Manager:
         except tinfoil_helper.HelperError as e:
             problem = str(e)
         now = self.proxy.state()
+        plans = self._plan_sessions() if sessions is None else [s for s in sessions if s["provider"] == "tinfoil-plan"]
+        pays, error = tinfoil_helper.sign_in_status()
+
+        def total(key):
+            return sum(s[key] for s in plans if type(s.get(key)) is int and s[key] > 0)
+
         return {"version": tinfoil_helper.VERSION, "installed": installed, "problem": problem, "size": size,
-                "pays": tinfoil_helper.signed_in(), "usual": now["url"].endswith(f":{tinfoil_helper.PORTS[0]}"), **now, **self._step}
+                "sessions": len(plans), "active": total("active"),
+                "waiting": total("waiting"), "auth_error": error,
+                "attestation": self.last_attestation("tinfoil-plan", now["since"]) if include_check and now.get("since") else None,
+                "pays": pays, "usual": now["url"].endswith(f":{tinfoil_helper.PORTS[0]}"), **now, **self._step}
+
+    @contextmanager
+    def _proxy_action(self):
+        if not self._proxy_lock.acquire(blocking=False):
+            raise UserError("Tinfoil's proxy is busy. Finish or cancel the current action first.")
+        try:
+            yield
+        finally:
+            self._proxy_lock.release()
 
     async def _proxy_step(self, name: str, work) -> None:
+        with self._proxy_action():
+            await self._set_up_proxy(name, work)
+        await in_thread(self.proxy_follow)
+
+    async def _set_up_proxy(self, name: str, work) -> None:
         """Do `work` (blocking, on a thread; given the event that ends it) as the one step of the proxy's setting up
         under way. proxy_cancel, or the call given up (the window closing), ends it at once: the thread it leaves ends
         on its own."""
@@ -466,7 +528,6 @@ class Manager:
             task.add_done_callback(lambda t: t.cancelled() or t.exception())
             self._step_stop = self._step_stopped = None
             self._step = {"step": "", "got": 0, "page": ""}
-        await in_thread(self.proxy_follow)
 
     def _step_told(self, stop: threading.Event, **what) -> None:
         """How far the step that `stop` ends is, told by its thread: nothing once it is over."""
@@ -489,14 +550,23 @@ class Manager:
             self._step_stop.set()
             self._step_stopped.set()
 
+    def _stop_proxy(self) -> None:
+        if not self.proxy.stop():
+            raise UserError(tinfoil_helper.STOP_TIMEOUT)
+
     def proxy_sign_out(self) -> None:
-        """Sign out, the proxy stopped first: without its sign-in it is of no use. Signed in again, it runs again."""
-        self.proxy.stop()
-        try:
-            tinfoil_helper.logout()
-        except tinfoil_helper.HelperError as e:
-            self.proxy_follow()                     # still signed in: as it was
-            raise UserError(str(e)) from None
+        """Keep starts excluded from before shutdown until logout has finished."""
+        with self._proxy_action():
+            try:
+                self._stop_proxy()
+                tinfoil_helper.logout()
+                if tinfoil_helper.signed_in():
+                    raise UserError("Tinfoil's sign-in is still present. Try signing out again.")
+            except (UserError, tinfoil_helper.HelperError) as e:
+                # A failed logout (including a late exit) is never an instruction
+                # to reopen the listener with the remaining credentials.
+                self._proxy_wanted(False)
+                raise UserError(f"{e} Automatic startup is off.") from None
 
     @_writes
     def _proxy_wanted(self, on: bool) -> None:
@@ -504,6 +574,16 @@ class Manager:
 
     def proxy_start(self) -> None:
         """Run the proxy, from now on whenever this app is open with private sessions on the plan."""
+        with self._proxy_action():
+            try:
+                with tinfoil_helper.sign_in_lock():
+                    self._start_proxy()
+            except tinfoil_helper.HelperError as e:
+                raise UserError(str(e)) from None
+
+    def _start_proxy(self) -> None:
+        if self.proxy.state()["run"] == tinfoil_helper.STOPPING:
+            raise UserError(tinfoil_helper.STOP_TIMEOUT)
         try:
             if tinfoil_helper.found() is None:
                 raise UserError("Tinfoil's proxy isn't installed yet: install it first.")
@@ -516,23 +596,43 @@ class Manager:
 
     def proxy_stop(self) -> None:
         """Stop the proxy, until the user starts it again: the sessions on the plan stop at their next request."""
-        try:
-            self._proxy_wanted(False)               # first: a proxy_follow under way looks at it again once it has started it
-        finally:
-            self.proxy.stop()
+        with self._proxy_action():
+            try:
+                self._proxy_wanted(False)
+            finally:
+                self._stop_proxy()
 
     def proxy_follow(self) -> None:
-        """Run the proxy if a profile is on a Tinfoil plan, it is installed and signed in to the plan, and the user
-        hasn't stopped it: as the window opens, and after each change that may have made it so."""
+        """Follow both future profiles and sessions that retain their launch route."""
+        if not self._proxy_lock.acquire(blocking=False):
+            return  # never race a stop, setup step or sign-out
         try:
-            on_plan = any(providers.get(p.provider).signs_in for p in config.load().profiles.values())
-            if on_plan and self.prefs()["tinfoil_proxy"] and tinfoil_helper.signed_in() == tinfoil_helper.PLAN \
-                    and tinfoil_helper.found() is not None:
-                self.proxy.start()
-                if not self.prefs()["tinfoil_proxy"]:
-                    self.proxy.stop()               # stopped by the user meanwhile
-        except (ConfigError, tinfoil_helper.HelperError):
-            pass                                    # said where they are shown
+            state = self.proxy.state()["run"]
+            if state == tinfoil_helper.STOPPING:
+                return
+            try:
+                with tinfoil_helper.sign_in_lock():
+                    on_plan = any(providers.get(p.provider).signs_in for p in config.load().profiles.values())
+                    needed = on_plan or bool(self._plan_sessions())
+                    if needed and self.prefs()["tinfoil_proxy"] and tinfoil_helper.signed_in() == tinfoil_helper.PLAN:
+                        if state == tinfoil_helper.OFF and tinfoil_helper.found() is not None:
+                            self.proxy.start()
+                        return
+            except (ConfigError, tinfoil_helper.HelperError):
+                # The CLI may be signing out. Without a usable configuration
+                # or a readable sign-in there is no reason to keep listening.
+                pass
+            if state != tinfoil_helper.OFF:
+                self.proxy.stop()  # a timeout remains visible as Stopping
+        finally:
+            self._proxy_lock.release()
+
+    def watch_proxy(self, closing: threading.Event) -> None:
+        self.proxy_follow()
+        while not closing.wait(3):
+            # A session can end while the window is hidden. Also reconcile
+            # edits made during a different action and sign-out via the CLI.
+            self.proxy_follow()
 
     # ------------------------------------------------------------------ commands and the editor
 
@@ -555,7 +655,7 @@ class Manager:
             raise UserError(f"{name}'s Claude Code already runs through another program ({value}): it was left as it is.")
         editor.switch(path, editor.wrapper_path() if on else None)
 
-    def set_folder(self, folder: str, profile: str, only: bool | None = None) -> None:
+    def set_folder(self, folder: str, profile: str, only: bool | None = None, inherited=None) -> None:
         """How the editor's Claude Code runs in `folder`: on `profile`, or as usual (""); in the folders inside it
         too, or not (`only`; None: as it is listed now, a new one with them). The folder is looked at before the change is made, never while it is (_writes)."""
         folder = os.path.expanduser((folder or "").strip())
@@ -566,7 +666,7 @@ class Manager:
                 raise UserError(f"{folder or 'That'} isn't a folder.")
         else:
             real = self._listed_as(folder)
-        self._choose(real, profile, only)
+        self._choose(real, profile, only, inherited=inherited)
 
     def _listed_as(self, folder: str) -> str:
         """The folders' list's own name for `folder`, to take it off: as the list has it (the window's ×, which names
@@ -579,13 +679,20 @@ class Manager:
             return os.path.normpath(os.path.abspath(folder))
 
     @_writes
-    def _choose(self, real: str, profile: str, only: bool | None = None, new_only: bool = False) -> bool:
+    def _choose(self, real: str, profile: str, only: bool | None = None, new_only: bool = False,
+                confirmation: dict | None = None, inherited=None) -> bool | dict:
         """The folders' list with `real` (a real path) on `profile` ("": off it); `only` as set_folder's, and `new_only`
         what it is for one not listed yet. Whether the choice reaches the folders inside it."""
         f = self._folders()
         if only is None and real not in f.folders:
             only = new_only
+        if confirmation is not None and real in f.folders and real not in f.only and f.folders[real] != profile:
+            scope = {"folder": real, "previous": f.folders[real], "profile": profile}
+            if scope != confirmation:
+                return scope  # no changes until the exact resolved path and scope are confirmed
         f = folders.with_folder(f, real, profile, resolved=True, only=only)
+        if not profile and inherited is not None and list(folders.choice(f, real, resolved=True)) != inherited:
+            raise UserError("The parent folder rule changed. Refresh and review the new choice before removing this folder.")
         folders.save(f)
         return real in f.folders and real not in f.only
 
@@ -603,7 +710,7 @@ class Manager:
         except folders.FoldersError as e:
             raise UserError(str(e)) from None
 
-    def open_in_editor(self, name: str, folder: str, profile: str, popen=None) -> bool:
+    def open_in_editor(self, name: str, folder: str, profile: str, popen=None, *, confirmation=None) -> bool | dict:
         """`folder` in editor `name`, its Claude Code on `profile`: the folder chosen so, the editor's switch
         on, and the editor opened on it. It is chosen for itself alone: other windows, on folders inside it, stay as
         they are. One listed already with the folders inside it keeps them (they would leave a private kind
@@ -621,7 +728,9 @@ class Manager:
             raise UserError(f"{name} couldn't be found here to open it.")
         if profile:
             config.load().profile(profile)                 # said now if there's no such profile
-        reaches = self._choose(real, profile, new_only=True)
+        reaches = self._choose(real, profile, new_only=True, confirmation=confirmation)
+        if isinstance(reaches, dict):
+            return reaches
         self.set_editor(name, True)
         import subprocess
         # the user's editor, with the user's own environment (hostenv.user_env: not the app's sealed one)
@@ -680,19 +789,26 @@ class Manager:
             editors = [(n, Path(p)) for n, p in info.get("editors") or []]
             sid = info.get("session")
             r, ok, no, start = last.get(sid), answered.get(sid), refused.get(sid) or [], began.get(sid) or {}
-            models = start.get("models") if isinstance(start.get("models"), list) else []
+            models = info.get("models", start.get("models"))
+            models = models if isinstance(models, list) else []
+            provider = info.get("provider", start.get("provider", ""))
+            service = info.get("service", start.get("service", ""))
+            stops = gate.Gate(info.get("profile", ""), editors, info.get("folder", "")).why()
+            if provider == "tinfoil-plan" and self.proxy.state()["run"] in (tinfoil_helper.OFF, tinfoil_helper.STOPPING):
+                stops = stops or "Tinfoil's proxy is stopped or stopping."
             out.append({"pid": pid, "profile": info.get("profile", ""), "kind": info.get("kind", ""),
                         "folder": info.get("folder", ""), "editor": ", ".join(n for n, _ in editors),
                         "started": info.get("started"),
                         # what it runs: the provider and the models it started with (default, opus, quick)
-                        "provider": start.get("provider", ""), "models": [m for m in models if isinstance(m, str)][:3],
+                        "provider": provider, "service": service,
+                        "active": info.get("active", 0), "waiting": info.get("waiting", 0), "models": [m for m in models if isinstance(m, str)][:3],
                         "began_on": info.get("began_on") or "",
                         "last": said(r) if r else None,
                         "answered": said(ok) if ok else None,
                         # refused since the last answer: the latest, and how many (the model each asked for)
                         "refused": {**said(no[-1]), "count": len(no),
                                     "models": sorted({x.get("model", "") for x in no})} if no else None,
-                        "stops": gate.Gate(info.get("profile", ""), editors, info.get("folder", "")).why()})
+                        "stops": stops})
         return sorted(out, key=lambda s: s.get("started") or 0, reverse=True)
 
     # ------------------------------------------------------------------ settings
@@ -733,7 +849,7 @@ class Manager:
             change["routes"] = {}           # one provider's hosts mean nothing to another, nor do its limits
             change.update({key: None for key in LIMIT_FIELDS if key not in fields})
         new = providers.PROVIDERS.get(change.get("provider", profile.provider))
-        if new is not None and new.id != profile.provider:
+        if new is not None and new.id != profile.provider and {new.id, profile.provider} != {"tinfoil", "tinfoil-plan"}:
             # another provider's models: its own for this kind, unless chosen with it (a model of NanoGPT's private/
             # isn't one of Tinfoil's, nor a TEE/ one Chutes'); NanoGPT's are the settings' own defaults
             own = config.DEFAULTS.profiles.get(profile.kind)
@@ -949,7 +1065,7 @@ class Manager:
 
     async def check(self, model: str = "", service: str = "") -> dict:
         """Attest the private enclave now (or with `model`, a TEE model's; with `service` "tinfoil", Tinfoil's router,
-        reached directly; with "chutes" and `model`, Chutes' instances of that -TEE model, as far as is shown without
+        via the selected route; with "chutes" and `model`, Chutes' instances of that -TEE model, as far as is shown without
         the key), as a session does before it sends anything. Given CHECK_SECONDS in all, and stopped by stop_checks
         (the window's Stop): what it waits on is let go of then, and nothing it finds later is logged or shown. Until
         Nov 2026 a check had no limit of its own, nor a Stop, and every Check button waited on it."""
@@ -985,7 +1101,7 @@ class Manager:
 
     async def _check(self, cfg, model: str, service: str) -> dict:
         if service == "tinfoil":
-            return await self.check_tinfoil()
+            return await self.check_tinfoil(cfg)
         if service == "chutes":
             return await self.check_chutes(model)
         if model:
@@ -1003,19 +1119,25 @@ class Manager:
         self.log.write("attested", **attested_line(att))
         return self.last_attestation() or {}
 
-    async def check_tinfoil(self) -> dict:
+    async def check_tinfoil(self, cfg=None) -> dict:
         """Tinfoil's router attested now, from its own V3 document, checked on this computer by Tinfoil's verifier in a
         process of its own (no key is sent), as a session on Tinfoil does before it sends anything
         (llm/tinfoil_direct.py)."""
         from .llm.tinfoil_direct import TinfoilState
         from .proxy import attested_line
+        from .llm.tinfoil_plan import plan_state
+        cfg = cfg or await in_thread(config.load)
+        plan = cfg.profile("private").provider == "tinfoil-plan"
+        service = "tinfoil-plan" if plan else "tinfoil"
+        before = self.proxy.state().get("since", 0) if plan else 0
+        enclave = (plan_state(tinfoil_helper.Shared()) if plan else TinfoilState(providers.TINFOIL_BASE_URL)).enclave
         try:
-            att = (await TinfoilState(providers.TINFOIL_BASE_URL).enclave.current()).attestation
-        except Exception as e:  # noqa: BLE001 - said as it is
-            self.log.write("attested", service="tinfoil", error=str(e)[:300])
+            att = (await enclave.current()).attestation
+        except Exception as e:
+            self.log.write("attested", service=service, since=getattr(enclave, "since", 0) or before, error=str(e)[:300])
             raise UserError(f"Tinfoil's router couldn't be verified: {e}") from None
-        self.log.write("attested", service="tinfoil", **attested_line(att))
-        return self.last_attestation("tinfoil") or {}
+        self.log.write("attested", service=service, since=getattr(enclave, "since", 0), **attested_line(att))
+        return self.last_attestation(service, enclave.since if plan else None) or {}
 
     async def check_chutes(self, model: str) -> dict:
         """What can be checked of Chutes' instances of -TEE `model` without the key (llm/chutes_client.py

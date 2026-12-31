@@ -114,13 +114,15 @@ class PlanEnclave(Enclave):
     the proxy is running."""
 
     def __init__(self, helper: Shared, *, verify: Callable[[str, str], Verified] = verify_through,
-                 signed_in: Callable[[], str] = tinfoil_helper.signed_in, on_attested=None) -> None:
-        super().__init__(TINFOIL_BASE_URL, verifier=lambda _relay, secret: verify(self.url, secret), on_attested=on_attested)
+                 signed_in: Callable[[], str] = tinfoil_helper.signed_in, on_attested=None, on_failed=None) -> None:
+        super().__init__(TINFOIL_BASE_URL, verifier=lambda _relay, secret: verify(self.url, secret))
+        self._report, self._failed = on_attested, on_failed
+        self._selection = asyncio.Lock()
         self.helper = helper
         self._running: Running | None = None
         self._signed_in = signed_in
 
-    async def current(self, fresh: bool = False) -> Verified:
+    async def _where(self) -> Running:
         try:
             pays = await asyncio.wait_for(asyncio.to_thread(self._signed_in), SIGN_IN_SECONDS)
         except TimeoutError:
@@ -128,24 +130,61 @@ class PlanEnclave(Enclave):
         if pays != PLAN:
             raise refused(PAYS_CREDITS if pays == CREDITS else NOT_SIGNED_IN)
         try:
-            at = await self.helper.at()
+            return await self.helper.at()
         except ProxyOff as e:
             raise refused(f"{e} Nothing was sent.") from e
         except HelperError as e:
             raise PrivateModeError(f"{e} Nothing was sent.") from e
-        if at != self._running:
-            self._running = at
-            self.invalidate()                   # another run of the proxy: maybe another router
-        return await super().current(fresh)
+
+    async def current(self, fresh: bool = False) -> Verified:
+        # Keep selection, verification and publication under the same lock. The helper
+        # can restart while the blocking verifier is working, even on the same port.
+        async with self._selection:
+            at = await self._where()
+            if at != self._running:
+                self.invalidate()
+                self._running = at
+            previous = self._verified
+            try:
+                checked = await super().current(fresh)
+                if checked is previous and not fresh:
+                    return checked
+                await self.confirm(at, checked)
+            except PrivateModeError as e:
+                if self._failed:
+                    self._failed(e)
+                raise
+            if self._report:
+                try:
+                    self._report(checked.attestation)
+                except Exception:
+                    pass  # a failed log write cannot change the verification
+            return checked
+
+    async def confirm(self, run: Running, checked: Verified, before_send=None) -> None:
+        try:
+            now = await self._where()
+        except BaseException:
+            self.invalidate(checked)
+            raise
+        if before_send:
+            await before_send()
+        if run != now or run != self._running or checked is not self._verified:
+            self.invalidate(checked)
+            raise PrivateModeError("Tinfoil's proxy changed during verification. Nothing was sent. Try again.")
+
+    @property
+    def since(self) -> int:
+        return self._running.since if self._running else 0
 
     @property
     def url(self) -> str:
         return self._running.url if self._running else ""
 
 
-def plan_state(helper: Shared, on_attested=None, base_url: str = TINFOIL_BASE_URL) -> TinfoilState:
+def plan_state(helper: Shared, on_attested=None, base_url: str = TINFOIL_BASE_URL, *, on_failed=None) -> TinfoilState:
     """What a session's requests on the plan share: the router attested through the proxy, and Tinfoil's keyless list."""
-    return TinfoilState(base_url, enclave=PlanEnclave(helper, on_attested=on_attested))
+    return TinfoilState(base_url, enclave=PlanEnclave(helper, on_attested=on_attested, on_failed=on_failed))
 
 
 def _reset(body: str) -> tuple[str, str]:
@@ -178,11 +217,39 @@ def in_words(error: PrivateModeError) -> PrivateModeError:
     return error
 
 
+class _ForRun(httpx.AsyncBaseTransport):
+    """Only hand off a request to the proxy run whose router was checked."""
+
+    def __init__(self, client, run: Running, verified: Verified, inner: httpx.AsyncBaseTransport):
+        self.client, self.run, self.verified, self.inner = client, run, verified, inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        await self.client.enclave.confirm(self.run, self.verified, self.client.before_send)
+        if request.url != httpx.URL(self.run.url + "/v1/chat/completions"):
+            raise PrivateModeError("Tinfoil's proxy address changed. Nothing was sent.")
+        self.client.dispatched = True
+        return await self.inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
+
+
 class TinfoilPlanClient(TinfoilDirectClient):
     """TinfoilDirectClient, each sealed request sent to the window's proxy with the placeholder for a key."""
 
     def __init__(self, state: TinfoilState, base_url: str = TINFOIL_BASE_URL, *, transport_factory=_SealedToHelper):
-        super().__init__(base_url, PLACEHOLDER, state, transport_factory=transport_factory)
+        def guarded(key, route):
+            # The direct client constructs the transport synchronously after
+            # current(), once per attempt (including a retry on key rotation).
+            checked = self.enclave._verified
+            run = self.enclave._running
+            if run is None or checked is None or checked.hpke_public_key != key:
+                raise PrivateModeError("Tinfoil's router check is no longer current. Nothing was sent.")
+            return _ForRun(self, run, checked, transport_factory(key, route))
+
+        super().__init__(base_url, PLACEHOLDER, state, transport_factory=guarded)
+        self.dispatched = False
+        self.before_send = None
 
     @property
     def endpoint(self) -> str:

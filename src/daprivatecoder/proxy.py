@@ -42,6 +42,7 @@ import socket
 import sys
 import time
 from contextlib import aclosing
+from contextvars import ContextVar
 from typing import Awaitable, Callable
 
 import httpx
@@ -465,11 +466,45 @@ def _error_text(raw: bytes) -> str:
         return raw.decode("utf-8", errors="replace")[:500]
 
 
+# Per incoming request, including the vision helper. The HTTP clients can be
+# shared, and several calls can be in flight on the same event loop.
+_disconnected = ContextVar("disconnected", default=None)
+_permission = ContextVar("permission", default=None)
+
+
+async def _dispatch(_request=None):
+    """Right before handing off the body, even on a retry inside a provider SDK."""
+    check = _permission.get()
+    if check is not None:
+        await check()
+
+
+class _CheckedTransport(httpx.AsyncBaseTransport):
+    def __init__(self, key, route):
+        from .llm.private_mode import sealing_transport
+        self.inner = sealing_transport(key, route)
+
+    async def handle_async_request(self, request):
+        await _dispatch()
+        return await self.inner.handle_async_request(request)
+
+    async def aclose(self):
+        await self.inner.aclose()
+
+
 class OpenedPrivateClient(PrivateModeClient):
     """The sealing client as the proxy uses it: its stream says ("open", None) once the enclave's sealed reply
     has begun, as LLMClient's says once a provider's has (`answered` tells Claude Code the provider's answer
     then, before the first word). The shared client (llm/private_mode.py, DA Toolkit's copy line for line)
     says so only when asked (`opened`), which this asks for every time."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("transport_factory", _CheckedTransport)
+        super().__init__(*args, **kwargs)
+
+    async def _preflight(self, model, body_bytes):
+        await _dispatch()
+        return await super()._preflight(model, body_bytes)
 
     def stream(self, *args, **kwargs):
         kwargs.setdefault("opened", True)
@@ -495,21 +530,36 @@ def tinfoil_client(base_url: str, key: str, state) -> object:
     """Tinfoil direct (llm/tinfoil_direct.py): every request sealed to Tinfoil's attested router, over TLS pinned
     to its attested key."""
     from .llm.tinfoil_direct import TinfoilDirectClient
-    return TinfoilDirectClient(base_url, key, state)
+    return TinfoilDirectClient(base_url, key, state, transport_factory=_CheckedTransport)
 
 
 def tinfoil_plan_client(state) -> object:
     """Tinfoil on a Pro or Ultra plan (llm/tinfoil_plan.py): sealed here as Tinfoil direct's, carried by Tinfoil's own
     proxy, which adds the sign-in. No key is read or sent."""
     from .llm.tinfoil_plan import TinfoilPlanClient
-    return TinfoilPlanClient(state)
+    client = TinfoilPlanClient(state)
+    client.before_send = _dispatch
+    return client
 
 
 def chutes_client(base_url: str, key: str, key_origin: str, state, on_attested, client=None) -> object:
     """Chutes' end-to-end encryption (llm/chutes_client.py): a -TEE model's every request sealed to an attested
     Chutes instance, through api.chutes.ai."""
     from .llm.chutes_client import ChutesE2EEClient
-    return ChutesE2EEClient(base_url, key, key_origin=key_origin, state=state, on_attested=on_attested, client=client)
+    class CheckedChutes(ChutesE2EEClient):
+        async def _invoke(self, *args, **kwargs):
+            await _dispatch()
+            async for event in super()._invoke(*args, **kwargs):
+                yield event
+
+    return CheckedChutes(base_url, key, key_origin=key_origin, state=state, on_attested=on_attested, client=client)
+
+
+def plain_chat(base_url, key):
+    from .llm.client import sdk_http_client
+    http = sdk_http_client(base_url)
+    http.event_hooks["request"].append(_dispatch)
+    return LLMClient(base_url, key, http_client=http)
 
 
 PrivateClientFactory = Callable[[str, str, Enclave], object]   # (base_url, key, enclave) -> PrivateModeClient
@@ -775,7 +825,7 @@ class Proxy:
         self._given_key = provider_key is not None             # given (tests): it is the key wherever it goes
         self._provider_key = provider_key or (self._key if self.provider == "nanogpt"
                                               else lambda: creds.get_key(self.provider, self.provider_url))
-        self._plain_client = plain_client or LLMClient
+        self._plain_client = plain_client or plain_chat
         # the service its address is (providers.service_at): "tinfoil", "chutes", or "": what seals what (privacy_of)
         self.service = providers_mod.service_at(self.provider_url)
         self._tinfoil_client, self._chutes_client = tinfoil, chutes
@@ -838,11 +888,13 @@ class Proxy:
         old) with the prompt cache's secret, in memory only, and its keyless listing."""
         if self._tinfoil_state is None:
             def attested(att):
-                self._attested(att, service="tinfoil")
+                self._record("attested", **self._router_route(), **attested_line(att))
             if self.spec.signs_in:
                 from .llm.tinfoil_plan import plan_state
                 from .tinfoil_helper import Shared
-                self._tinfoil_state = plan_state(Shared(), attested)
+                def failed(error):
+                    self._record("attested", **self._router_route(), error=str(error)[:300])
+                self._tinfoil_state = plan_state(Shared(), attested, on_failed=failed)
             else:
                 from .llm.tinfoil_direct import TinfoilState
                 self._tinfoil_state = TinfoilState(self.provider_url, on_attested=attested)
@@ -918,6 +970,21 @@ class Proxy:
         """The turn a request for `model` takes before it is sent (limits.py), or None: one that goes to another provider
         than the profile's (a private/ model picked in a session elsewhere), whose limits these aren't."""
         return self.line.turn(first, gone) if self._provider_of(model) == self.provider else None
+
+    async def _before_send(self, model: str) -> None:
+        gone = _disconnected.get()
+        if gone is not None and await gone():
+            error = Refused(400, "Claude Code stopped waiting for this request, so it wasn't sent.", "invalid_request_error")
+            error.logged = True
+            raise error
+        why = self.gated() or privacy.move_refusal(self.held, self.privacy(model), model, what="this session",
+                                                  way_out="or start a new session for it")
+        if why:
+            raise Refused(403, why)
+        if self.privacy(model).service == privacy.NANOGPT_TEE:
+            hit = self._tee.get((self.base_url, model))
+            if not hit or model in self._doubted or since_boot() - hit[0] >= TEE_REATTEST_SECONDS:
+                raise Refused(503, "The TEE check expired while waiting. Nothing was sent. Try again.", "api_error", retry=True)
 
     async def _take(self, turn: limits_mod.Turn | None, model: str) -> None:
         """Wait for `turn`; raises Refused, with nothing sent, when it doesn't come."""
@@ -1108,6 +1175,11 @@ class Proxy:
         if self.log is not None:
             self.log.write(kind, **fields)
 
+    def _router_route(self) -> dict:
+        if self.spec.signs_in:
+            return {"service": "tinfoil-plan", "since": self._tinfoil().enclave.since}
+        return {"service": "tinfoil"}
+
     def _attested(self, att: Attestation, service: str = "") -> None:
         self._record("attested", **attested_line(att), **({"service": service} if service else {}))
 
@@ -1267,6 +1339,7 @@ class Proxy:
         async def events():
             msgs, prm = messages, params
             for attempt in range(3):
+                await self._before_send(model)
                 sent = prm.get("reasoning_effort")
                 started = False
                 try:
@@ -1332,7 +1405,7 @@ class Proxy:
         if check is not None:
             rec.update(ref=secrets.token_hex(6), reply="checking")    # its check comes later, as the chat's
         ended: dict = {}
-        turn = self._turn(model)
+        turn = self._turn(model, gone=_disconnected.get())
 
         async def asked(params: dict) -> str:
             nonlocal started
@@ -1340,7 +1413,12 @@ class Proxy:
                 await self._take(turn, model)
                 started = time.monotonic()
                 try:
-                    text = await client.complete(model, messages, params=params, **exact)
+                    await self._before_send(model)
+                    token = _permission.set(lambda: self._before_send(model))
+                    try:
+                        text = await client.complete(model, messages, params=params, **exact)
+                    finally:
+                        _permission.reset(token)
                     break
                 except Exception as e:
                     refused = rate_refused(e)
@@ -1361,7 +1439,8 @@ class Proxy:
                     raise
                 text = await asked(with_effort({}, instead))
         except Exception as e:
-            self._record("vision", model=model, tier=tier, status=502, error=shown_error(e)[:300])
+            self._record("vision", model=model, tier=tier, status=502, error=shown_error(e)[:300],
+                         dispatched=getattr(client, "dispatched", not isinstance(e, Refused)), **self._service_field(model))
             raise
         usage = getattr(client, "last_usage", None)
         sealed = self.privacy(model).sealed
@@ -1400,7 +1479,8 @@ class Proxy:
             try:
                 await self._tinfoil().enclave.current()     # keyless: its V3 document, checked here
             except Exception as e:  # noqa: BLE001 - the first request attests again, and says why it can't
-                self._record("attested", service="tinfoil", error=str(e)[:300])
+                if not self.spec.signs_in:  # PlanEnclave reports every attempted check, including later failures
+                    self._record("attested", **self._router_route(), error=str(e)[:300])
         for provider in self._caps_loaders:
             await self.capabilities(provider)
 
@@ -1444,6 +1524,8 @@ class Proxy:
                 # its turn among the session's requests (limits.py), kept until its reply has gone to Claude Code. A
                 # count of tokens takes none: most are made here, and Anthropic's own has limits apart
                 turn = self._turn(model, is_auto_mode_check(data), request.is_disconnected) if path == "/v1/messages" else None
+                caller = _disconnected.set(request.is_disconnected)
+                permission = _permission.set(lambda: self._before_send(model))
                 try:
                     if tier == "standard" and (self.spec.api == "anthropic" or (is_claude(model) and self.spec.claude)
                                                or self._messages_any(model)):
@@ -1454,6 +1536,9 @@ class Proxy:
                     if turn is not None:
                         turn.let_go()
                     raise
+                finally:
+                    _permission.reset(permission)
+                    _disconnected.reset(caller)
                 return letting_go(response, turn)
             except Refused as e:
                 if not e.logged:              # refused here, before anything was sent: a line of its own
@@ -1552,6 +1637,10 @@ class Proxy:
 
         async def done(stats: dict, status: int, **extra) -> None:
             usage = stats.get("usage")
+            if hasattr(client, "dispatched"):
+                rec["dispatched"] = client.dispatched
+                if not client.dispatched:
+                    rec["sealed"] = False
             self._record("request", **as_sent(rec, ended), **waited_field(turn), **(sealing_of(client) if rec["sealed"] else {}),
                          status=status, seconds=round(time.monotonic() - started, 2), **extra,
                          **({"usage": await self._priced(model, openai_usage(usage), tier)} if usage else {}))
@@ -1568,6 +1657,8 @@ class Proxy:
                 events = await answered(self._stream(client, model, messages, tools, params, rec, where,
                                                      exact=check is not None, ended=ended))
                 break
+            except Refused:
+                raise
             except Exception as e:  # noqa: BLE001
                 refused = rate_refused(e)
                 if turn is not None and refused is not None and turn.again(*refused):
@@ -1686,6 +1777,7 @@ class Proxy:
             await self._take(turn, model)                   # raises Refused: nothing was sent
             started = time.monotonic()
             try:
+                await self._before_send(model)
                 resp = await client.send(client.build_request(request.method, url, content=body, headers=headers), stream=True)
             except httpx.HTTPError as e:
                 raise Refused(502, f"Could not reach {name}: {e}", "api_error", retry=True) from e

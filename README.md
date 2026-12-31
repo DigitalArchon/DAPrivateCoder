@@ -74,12 +74,11 @@ Tinfoil's, Chutes', Anthropic's or another provider's.
    models), Anthropic, OpenRouter or a provider of your own Standard ones. Web search goes through
    NanoGPT, so without a NanoGPT key sessions start with it off.
 3. **Start Claude Code**: choose a folder, and open it in a **Terminal**, **VSCodium** or
-   **VS Code**. **Private** is chosen; **TEE** and **Standard** aren't end-to-end encrypted. To type
-   `claude-private` in a terminal yourself instead, **Install** the terminal commands (optional).
-4. **Running now** lists each Claude Code session on DA Private Coder: its folder, the editor or
-   terminal it's in, its kind, the provider and models it runs on, the model its last answer came
-   from and how (sealed to the enclave, or not), and, apart, any request refused on this computer
-   (nothing sent). Claude Code not listed there runs as usual, on Anthropic's models.
+   **VS Code**. **Private** is the default. Check **Who can read it** before choosing TEE or Standard.
+   To type `claude-private` in a terminal yourself, **Install** the terminal commands (optional).
+4. **Running now** shows the provider and models each session started with. Changing the settings
+   for future sessions leaves these details alone. The privacy mark comes from the recorded request.
+   Local refusals appear separately. A session without a recorded request has no verified privacy mark.
 
 In a session, `/status` shows the base URL as `http://127.0.0.1:…`: that is DA Private Coder.
 `/model` offers the profile's models (Sonnet is GLM-5.3, Opus Kimi K3.1 Pro, Haiku DeepSeek V4.1 Flash) and
@@ -109,10 +108,11 @@ the rest stay normal Claude Code, on Anthropic's servers with your own settings.
   Private, with the folders inside it), and **×** takes it off;
 - **All other folders**: normal Claude Code by default, or one of the three kinds.
 
-Opening a folder in **VSCodium** (or **VS Code**) from **Start Claude Code** does all of this in one step: it puts the
-folder on the list as the kind chosen there, on its own, turns DA Private Coder on in that editor, and
-opens the folder. Windows open on other folders stay as they are, on folders inside it too, unless it
-was on the list already with **folders inside too** ticked.
+Opening a new folder from **Start Claude Code** turns on folder rules in that editor. The rule
+covers the folder and its Claude Code worktrees. If the folder already includes its descendants,
+the window asks before changing their profile. More specific folder rules still apply. Before
+removing a rule, check the preview. The nearest applicable parent takes precedence over
+**All other folders**.
 
 The switch is for the whole editor, because the extension reads its process wrapper
 (`claudeCode.claudeProcessWrapper`) only from your user settings. When it's on, DA Private Coder's
@@ -209,7 +209,8 @@ the other providers none is known, so there is none unless you set one. `0` is n
 on this computer that use the same provider count together, each held to its own profile's limits, and
 a change holds for running sessions too. A request the provider refuses for its rate all the same
 (another program on the same account, say) is asked again once it may be. After four minutes' wait
-Claude Code is told to ask again. **Usage** shows how long a request waited.
+Claude Code is told to ask again. **Usage** has a **Wait** column. In a narrow panel, expand a
+model to see its time, wait and token counts.
 
 Each model's reasoning shows as Claude Code shows Claude's thinking (collapsed in the editor; Ctrl+O
 in a terminal), unless Claude Code's thinking is off. With it off, a private model reasons as little as
@@ -243,10 +244,13 @@ Both are built after SealedLore's, and labelled preliminary.
   - **Sign in** opens Tinfoil's page in your browser: choose your plan there. A sign-in that pays with
     API credits isn't used. Signing out signs out a Tinfoil proxy of your own too: they share one
     sign-in.
-  - **Start** and **Stop**: one proxy, at `127.0.0.1:3301` (the next free port if another program has
-    that one), for every session on the plan. It starts once you have signed in, and with the app
-    after that, until you press Stop; it ends when you quit. Stopping it stops the sessions on your
-    plan at their next request.
+  - **Start** enables automatic startup while a profile or an open session uses the plan. **Stop**
+    disables it and blocks the next request. The proxy also shuts down when the last profile and
+    session stop using the plan, or you quit. **Stopping** means exit is still pending.
+    **Other programs on this computer can use your plan while the proxy runs.** It listens on
+    `127.0.0.1:3301` or the next available port.
+  - **Check now** checks the router used by the current proxy. A restart requires a fresh check,
+    even at the same port. Switching between Tinfoil billing methods keeps your model choices.
 
   Each request is still sealed on your computer, to the router the app checks itself through the
   proxy, so the proxy can't read it. Requests keep to the plan's limits, 5 at once and 30 a minute

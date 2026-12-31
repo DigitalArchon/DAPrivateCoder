@@ -152,7 +152,7 @@ def refusal_wait(words: str, asked: str | None, times: int, now: float | None = 
     return min(again * 2 ** (times - 1), AGAIN_MOST_SECONDS)
 
 
-@dataclass
+@dataclass(eq=False)
 class _Place:
     rank: int                       # 0: refused, and to be asked again; 1: auto mode's check of an action; 2: any other
 
@@ -168,6 +168,15 @@ class Line:
         self.why = why or (lambda: "")
         self.wait_seconds, self.again_seconds = wait_seconds, again_seconds
         self.waiting: list[_Place] = []
+        self.active = 0
+        self.on_activity: Callable[[int, int], None] | None = None
+
+    def changed(self) -> None:
+        if self.on_activity:
+            try:
+                self.on_activity(self.active, len(self.waiting))
+            except OSError:
+                pass  # a dashboard update must never cost a request its turn
 
     def turn(self, first: bool = False, gone: Callable[[], Awaitable[bool]] | None = None) -> Turn:
         return Turn(self, first, gone)
@@ -186,6 +195,7 @@ class Turn:
         self._line, self._gone = line, gone
         self._rank = 1 if first else 2
         self._held: int | None = None
+        self._active = False
         self.waited = 0.0
         self.refused = 0
         self._not_before = 0.0
@@ -206,32 +216,45 @@ class Turn:
             pass                                 # the files can't be used: sent uncounted, rather than never
         return True
 
+    async def _allowed(self) -> None:
+        if self._gone is not None and await self._gone():
+            raise Gone
+        why = self._line.why()
+        if why:
+            raise NotNow(why)
+
     async def take(self) -> None:
-        """Wait for the turn; raises WaitedTooLong, NotNow or Gone, with nothing sent."""
+        """Check again on admission, even if a slot opened between periodic checks."""
         line = self._line
         limits = line.limits()
-        if not limits:
-            return
-        place = line.join(0 if self.refused else self._rank)
+        place = line.join(0 if self.refused else self._rank) if limits else None
         began = asked = time.monotonic()
+        waiting = False
         try:
-            while not (line.waiting[0] is place and self._try(limits)):
+            while place is not None and not (line.waiting[0] is place and self._try(limits)):
+                if not waiting:
+                    waiting = True
+                    line.changed()
                 await asyncio.sleep(LOOK_SECONDS)
                 now = time.monotonic()
                 if self.waited + now - began > line.wait_seconds:
                     raise WaitedTooLong
-                if now - asked < ASK_SECONDS:
-                    continue
-                asked = now
-                if self._gone is not None and await self._gone():
-                    raise Gone
-                why = line.why()
-                if why:
-                    raise NotNow(why)
-                limits = line.limits()           # changed in the window: from now on
+                if now - asked >= ASK_SECONDS:
+                    asked = now
+                    await self._allowed()
+                    limits = line.limits()
+            await self._allowed()
+            if not self._active:
+                self._active = True
+                line.active += 1
+        except BaseException:
+            self.let_go()
+            raise
         finally:
-            line.waiting.remove(place)
-            self.waited += time.monotonic() - began
+            if place is not None:
+                line.waiting.remove(place)
+                self.waited += time.monotonic() - began
+            line.changed()
 
     def again(self, words: str, retry_after: str | None = None) -> bool:
         """After the provider refused it for its rate (HTTP 429), saying `words`: whether to take another turn and ask
@@ -255,3 +278,7 @@ class Turn:
         held, self._held = self._held, None
         if held is not None:
             os.close(held)
+        if self._active:
+            self._active = False
+            self._line.active -= 1
+            self._line.changed()

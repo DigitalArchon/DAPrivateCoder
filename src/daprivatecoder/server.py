@@ -224,7 +224,7 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
 
     async def tinfoil_proxy(request, body):
         if request.method == "GET":
-            return await in_thread(manager.proxy_state)         # the page's look while something is under way
+            return await in_thread(manager.proxy_state, include_check=False)  # frequent activity poll, no log scan
         do = body.get("do")
         if do == "cancel":
             manager.proxy_cancel()                              # the download or the sign-in under way
@@ -252,12 +252,14 @@ def create_app(token: str, manager: Manager, desktop=None, on_quit: Callable[[],
             await in_thread(manager.set_other, str(body.get("other") or ""))
         else:
             await in_thread(manager.set_folder, str(body.get("folder") or ""), str(body.get("profile") or ""),
-                            body["only"] if isinstance(body.get("only"), bool) else None)
+                            body["only"] if isinstance(body.get("only"), bool) else None, body.get("inherited"))
         return await in_thread(manager.state)
 
     async def open_editor(request, body):
         reaches = await in_thread(manager.open_in_editor, str(body.get("name") or ""), str(body.get("folder") or ""),
-                                  str(body.get("profile") or "private"))
+                                  str(body.get("profile") or "private"), confirmation=body.get("confirmation") or {})
+        if isinstance(reaches, dict):
+            return {"confirm_scope": reaches}
         # whether the folders inside it run so too, as it is listed: said once it is opened
         return {**await in_thread(manager.state), "opened_with_inside": reaches}
 

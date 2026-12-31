@@ -428,7 +428,8 @@ def main(argv: list[str] | None = None) -> None:
     from . import gate
     gate.hold()
     # Tinfoil's proxy, where a profile is on a Tinfoil plan, it is set up and the user didn't stop it
-    threading.Thread(target=manager.proxy_follow, daemon=True, name="tinfoil-proxy-start").start()
+    stop_watching = threading.Event()
+    threading.Thread(target=manager.watch_proxy, args=(stop_watching,), daemon=True, name="tinfoil-proxy-watch").start()
     try:
         commands.refresh()                   # an AppImage that moved: the commands it installed follow it
     except OSError:
@@ -531,6 +532,7 @@ def main(argv: list[str] | None = None) -> None:
         gate.let_go()
         # Tinfoil's proxy, asked to end while the server is; one that doesn't in time gets the kernel's word as this
         # process ends
+        stop_watching.set()
         ending = threading.Thread(target=manager.proxy.close, daemon=True, name="tinfoil-proxy-stop")
         ending.start()
         if desktop is not None:

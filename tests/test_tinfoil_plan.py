@@ -589,3 +589,254 @@ def test_the_settings_keep_it_for_private_sessions_alone():
     from daprivatecoder import launcher
     assert "on your plan" in launcher._describe(ON_PLAN, "glm-5-3")
     assert "on your plan" not in launcher._describe(replace(ON_PLAN, provider="tinfoil"), "glm-5-3")
+
+
+@pytest.mark.parametrize("port", [9, 10])
+async def test_restart_while_verifying_discards_the_old_check_even_on_the_same_port(port):
+    helper = Runs()
+    started, release = threading.Event(), threading.Event()
+    calls, published = [], []
+
+    def verify(url, secret):
+        calls.append(url)
+        if len(calls) == 1:
+            started.set()
+            assert release.wait(5)
+        return Verified(hpke_public_key=str(len(calls)), enclave="router-0.tinfoil.sh", tls_public_key="t", attestation=None)
+
+    router = tinfoil_plan.PlanEnclave(helper, verify=verify, signed_in=lambda: PLAN, on_attested=published.append)
+    first = asyncio.create_task(router.current())
+    assert await asyncio.to_thread(started.wait, 3)
+    helper.now = Running(f"http://127.0.0.1:{port}", 2)
+    second = asyncio.create_task(router.current())
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(PrivateModeError, match="changed"):
+        await first
+    current = await second
+    assert current.hpke_public_key == "2" and await router.current() is current
+    assert calls == ["http://127.0.0.1:9", helper.now.url] and len(published) == 1
+
+
+async def test_restart_after_verification_but_before_dispatch_never_hands_off_the_request():
+    helper = Runs()
+    state = tinfoil_plan.plan_state(helper)
+    state.enclave, _ = enclave(helper=helper)
+
+    async def known():
+        return None
+
+    def restart(*_):
+        helper.now = Running(helper.now.url, 2)
+        return httpx.MockTransport(lambda request: pytest.fail("no request to a different proxy run"))
+
+    state.listing.known = known
+    client = tinfoil_plan.TinfoilPlanClient(state, transport_factory=restart)
+    with pytest.raises(PrivateModeError, match="changed"):
+        async for _ in client.stream("glm-5-3", [{"role": "user", "content": "hi"}]):
+            pass
+    assert not client.dispatched
+
+
+async def test_plan_refused_here_is_not_logged_as_sent(tmp_path):
+    from daprivatecoder.usagelog import UsageLog, read
+
+    async def known():
+        return None
+
+    p, _ = make(ON_PLAN, provider_url=providers.TINFOIL_BASE_URL, provider_caps=TINFOIL_CAPS)
+    p.log = UsageLog(tmp_path / "log", "test")
+    state = p._tinfoil()
+    state.listing.known = known
+    state.enclave, _ = enclave(helper=Runs(why=ProxyOff("The proxy is stopped.")))
+    r = await call(p, "POST", "/v1/messages", message("glm-5-3"))
+    assert r.status_code == 400
+    [request] = [r for r in read(tmp_path / "log") if r["kind"] == "request"]
+    assert request["dispatched"] is False and not request["sealed"] and not manager._sent(request)
+    await p.aclose()
+
+
+def test_a_profile_save_cannot_restart_a_proxy_during_sign_out(window, monkeypatch):
+    m = window.state.manager
+    signs(PLAN)
+    m.save_profile("private", {"provider": "tinfoil-plan"})
+    m.proxy_follow()
+    assert runs(window)
+    address = m.proxy.state()["url"]
+
+    def logout():
+        assert not answers(address)
+        m.save_profile("standard", {"reasoning": "low"})
+        m.proxy_follow()
+        assert m.proxy.state()["run"] == OFF
+        with pytest.raises(manager.UserError, match="busy"):
+            m.proxy_start()
+        tinfoil_helper.auth_file().unlink()
+
+    monkeypatch.setattr(tinfoil_helper, "logout", logout)
+    m.proxy_sign_out()
+    m.proxy_follow()
+    assert m.proxy.state()["run"] == OFF and not answers(address)
+
+
+def test_stop_timeout_revokes_session_access_but_does_not_report_exit(window, monkeypatch):
+    m = window.state.manager
+    blocked, release = threading.Event(), threading.Event()
+
+    def stuck(run):
+        blocked.set()
+        release.wait(4)
+        return False, ""
+
+    monkeypatch.setattr(m.proxy, "_once", stuck)
+    stop = m.proxy.stop
+    monkeypatch.setattr(m.proxy, "stop", lambda: stop(0.01))
+    monkeypatch.setattr(tinfoil_helper, "logout", lambda: pytest.fail("still stopping"))
+    m.proxy.start()
+    assert blocked.wait(2)
+    try:
+        for action in (m.proxy_stop, m.proxy_sign_out, m.proxy_start):
+            with pytest.raises(manager.UserError, match="still stopping"):
+                action()
+        assert m.proxy.state()["run"] == tinfoil_helper.STOPPING
+        assert tinfoil_helper.shared()["run"] == tinfoil_helper.STOPPING
+        assert not tinfoil_helper.shared()["port"]
+    finally:
+        release.set()
+    assert until(lambda: m.proxy.state()["run"] == OFF)
+
+
+def test_follow_uses_live_launch_route_and_stops_when_the_last_plan_session_ends(window, tmp_path, monkeypatch):
+    from daprivatecoder import launcher
+    m = window.state.manager
+    signs(PLAN)
+    m.save_profile("private", {"provider": "tinfoil-plan"})
+    m.proxy_follow()
+    assert runs(window)
+    file = tmp_path / "live"
+    file.write_text(json.dumps({"provider": "tinfoil-plan", "service": "tinfoil", "models": ["kimi-k3-1-pro"],
+                                "active": 2, "waiting": 3, "profile": "private", "kind": "private"}))
+    monkeypatch.setattr(launcher, "live_sessions", lambda: [(123, file)] if file.exists() else [])
+    m.save_profile("private", {"provider": "tinfoil"})
+    m.proxy_follow()
+    st = m.state()
+    assert st["sessions"][0]["provider"] == "tinfoil-plan" and st["sessions"][0]["service"] == "tinfoil"
+    assert (st["proxy"]["active"], st["proxy"]["waiting"], st["proxy"]["run"]) == (2, 3, RUNNING)
+    file.unlink()
+    m.proxy_follow()
+    assert m.proxy_state()["run"] == OFF
+
+
+@pytest.mark.parametrize("expiry", ["2026-04-04T00:00:00", "oops", [], None])
+def test_bad_expiry_is_local_to_the_proxy_panel(window, expiry):
+    tinfoil_helper.auth_file().write_text(json.dumps({"access_token": "secret", "expires_at": expiry}))
+    st = window.state.manager.state()
+    assert st["config"]["profiles"]["private"]["provider"] == "nanogpt"
+    assert not st["proxy"]["pays"] and "damaged" in st["proxy"]["auth_error"]
+    assert "secret" not in st["proxy"]["auth_error"]
+
+
+def test_switching_between_tinfoil_billing_methods_keeps_models_and_no_vision(window):
+    m = window.state.manager
+    choices = {"model": "kimi-k3-1-pro", "opus_model": "glm-5-3", "fast_model": "kimi-k3-1-pro", "vision_model": ""}
+    m.save_profile("private", {"provider": "tinfoil", **choices})
+    for provider in ("tinfoil-plan", "tinfoil"):
+        m.save_profile("private", {"provider": provider})
+        profile = config.load().profile("private")
+        assert {k: getattr(profile, k) for k in choices} == choices
+
+
+async def test_cli_signout_while_window_is_open_waits_for_confirmed_exit(window, monkeypatch):
+    from daprivatecoder import cli
+    m = window.state.manager
+    signs(PLAN)
+    m.save_profile("private", {"provider": "tinfoil-plan"})
+    m.proxy_follow()
+    assert runs(window)
+    address = m.proxy.state()["url"]
+    waiting = threading.Event()
+
+    def opened():
+        waiting.set()
+        return True
+
+    monkeypatch.setattr("daprivatecoder.gate.window_open", opened)
+    action = asyncio.create_task(asyncio.to_thread(cli.main, ["tinfoil-plan", "sign-out"]))
+    assert await asyncio.to_thread(waiting.wait, 3)
+    await asyncio.to_thread(m.proxy_follow)
+    assert await asyncio.wait_for(action, 5) == 0
+    assert not tinfoil_helper.signed_in() and not answers(address) and m.proxy.state()["run"] == OFF
+
+
+async def test_window_checks_this_proxy_run_and_displays_its_latest_result(window, monkeypatch):
+    from types import SimpleNamespace
+    m = window.state.manager
+    signs(PLAN)
+    m.save_profile("private", {"provider": "tinfoil-plan"})
+    m.proxy_follow()
+    assert runs(window)
+    since = m.proxy.state()["since"]
+    checked = []
+
+    def fixture(helper):
+        def verify(url, secret):
+            if checked:
+                raise PrivateModeError("check failed")
+            checked.append(url)
+            att = SimpleNamespace(enclave="router-0.tinfoil.sh", hardware="CPU", release_tag="v1", release_digest="d",
+                                  latest_release=True, latest_checked=True, hpke_key_sha256="hash", summary="held",
+                                  sealing="x25519", expires_at="2027-01-02T00:00:00Z")
+            return Verified(hpke_public_key="k", enclave=att.enclave, tls_public_key="t", attestation=att)
+        return SimpleNamespace(enclave=tinfoil_plan.PlanEnclave(helper, verify=verify))
+
+    monkeypatch.setattr(tinfoil_plan, "plan_state", fixture)
+    assert (await m.check(service="tinfoil"))["enclave"] == "router-0.tinfoil.sh"
+    assert checked == [m.proxy.state()["url"]]
+    m.log.write("attested", service="tinfoil", summary="other route")
+    assert m.state()["tinfoil_attestation"]["summary"] == "held"
+    with pytest.raises(manager.UserError, match="check failed"):
+        await m.check(service="tinfoil")
+    assert "check failed" in m.state()["tinfoil_attestation"]["error"]
+    assert m.last_attestation("tinfoil-plan", since + 1) is None
+    m.proxy_stop()
+    assert m.state()["tinfoil_attestation"] is None
+
+
+async def test_a_plan_request_cannot_send_when_a_slot_opens_after_switch_off():
+    p, _ = make(replace(ON_PLAN, requests_at_once=1), provider_url=providers.TINFOIL_BASE_URL, provider_caps=TINFOIL_CAPS)
+    fake = FakeSealed()
+    p._plan_client = lambda state: fake.tinfoil("plan", "PlanEnclave", state)
+    held = p.line.turn()
+    await held.take()
+    try:
+        waiting = asyncio.create_task(call(p, "POST", "/v1/messages", message("glm-5-3")))
+        async with asyncio.timeout(3):
+            while not p.line.waiting:
+                await asyncio.sleep(0)
+        p._gate = lambda: "Switched off."
+        held.let_go()
+        assert (await asyncio.wait_for(waiting, 3)).status_code == 403
+        assert not fake.calls and not p.line.active and not p.line.waiting
+    finally:
+        held.let_go()
+        await p.aclose()
+
+
+async def test_failed_automatic_recheck_supersedes_the_success_for_that_run(window, monkeypatch):
+    m = window.state.manager
+    p, _ = make(ON_PLAN, provider_url=providers.TINFOIL_BASE_URL, provider_caps=TINFOIL_CAPS)
+    p.log = m.log
+    router = p._tinfoil().enclave
+    helper = Runs()
+    router.helper = helper
+    m.log.write("attested", service="tinfoil-plan", since=helper.now.since, summary="earlier check")
+    signs(PLAN)
+
+    def rejected(relay, secret):
+        raise PrivateModeError("recheck failed")
+
+    monkeypatch.setattr(router, "_verifier", rejected)
+    with pytest.raises(PrivateModeError, match="recheck failed"):
+        await router.current(fresh=True)
+    assert m.last_attestation("tinfoil-plan", helper.now.since)["error"] == "recheck failed"
+    await p.aclose()

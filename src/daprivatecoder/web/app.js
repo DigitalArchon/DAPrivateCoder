@@ -230,8 +230,8 @@ const serviceOf = (st, kind) => ((st && st.services) || {})[kind] || "";
 // straight to Tinfoil, post-quantum (its V3 attestation's ML-KEM-768 with X25519 key); Chutes' TEE sessions end-to-end
 // encrypted to a Chutes instance, with partial privacy
 const SEALED_KINDS = {
-  "private:tinfoil": { chip: ["private", "end-to-end encrypted (Tinfoil, post-quantum)"],
-    models: "Tinfoil's models (end-to-end encrypted, post-quantum)" },
+  "private:tinfoil": { chip: ["private", "end-to-end encrypted (Tinfoil)"],
+    models: "Tinfoil's models (end-to-end encrypted)" },
   "tee:chutes": { chip: ["tee", "end-to-end encrypted (Chutes, partial)"],
     models: "Chutes' -TEE models (end-to-end encrypted, partial privacy)" },
 };
@@ -246,6 +246,7 @@ const onPlan = (st) => Boolean(((PROVIDERS[((((st || {}).config || {}).profiles 
 // nothing (a session waits for a proxy that is starting)
 function proxyNeeds(st) {
   const p = st.proxy || {};
+  if (p.run === "stopping") return "stopping";
   if (!p.installed) return p.problem ? "another computer" : "install";
   if (p.pays !== "plan") return p.pays === "credits" ? "another sign-in" : "sign-in";
   return ["starting", "running"].includes(p.run) ? "" : p.run === "failed" ? "trying" : "start";
@@ -257,6 +258,7 @@ const PROXY_NEEDS = {
   "sign-in": ["Needs you to sign in to Tinfoil", "sign in to your Tinfoil plan."],
   "another sign-in": ["Tinfoil's proxy is on API credits", "sign in to Tinfoil again and choose your plan, not API credits."],
   start: ["Tinfoil's proxy is stopped", "start Tinfoil's proxy."],
+  stopping: ["Tinfoil’s proxy is stopping", "wait for Tinfoil’s proxy to stop."],
   trying: ["Tinfoil's proxy isn't running", "Tinfoil's proxy isn't running."],
 };
 
@@ -439,6 +441,17 @@ $("#quit-btn").addEventListener("click", (e) => {
 
 // ------------------------------------------------------------------ start
 
+function confirmChange(heading, detail, proceed) {
+  const box = h("dialog", { class: "confirm", "aria-label": heading },
+    h("b", {}, heading), h("p", {}, detail),
+    h("div", { class: "row" },
+      h("button", { autofocus: true, onclick: () => box.close() }, "Cancel"),
+      h("button", { class: "primary", onclick: () => { box.close(); proceed(); } }, "Confirm")));
+  box.addEventListener("close", () => box.remove());
+  document.body.append(box);
+  box.showModal();
+}
+
 function startSection(st) {
   const kind = st.start;
   const why = notReady(st, kind);
@@ -447,12 +460,17 @@ function startSection(st) {
   const opening = Object.keys(S.busy).some((k) => k.startsWith("open"));
   const open = (f) => once("open", () => act("POST", "/api/open", { folder: f, profile: kind },
     `Starting Claude Code in a terminal, on ${kindModels(kind)}.`));
-  // the folder in the editor, its Claude Code on this kind of session; other folders stay as they are
-  const openIn = (e, f) => once(`open:${e.name}`, () => act("POST", "/api/open-editor", { name: e.name, folder: f, profile: kind },
-    // one listed with the folders inside it keeps them (manager.open_in_editor): said, since their windows change too
-    (now) => `Opening in ${e.name}. Claude Code in this folder${now.opened_with_inside ? " and the folders inside it" : ""} `
-    + `now uses ${kindModels(kind)}. `
-    + "If a conversation was already open there, start a new one."));
+  // A listed parent can change the profile of its descendants too.
+  const openIn = (e, f, confirmation) => once(`open:${e.name}`, () => guarded(async () => {
+    const n = ++S.asked;
+    const now = await api("POST", "/api/open-editor", { name: e.name, folder: f, profile: kind, confirmation });
+    const scope = now.confirm_scope;
+    if (scope) return confirmChange(`Change ${scope.folder} to ${kindName(kind)}?`,
+      `This changes ${kindName(scope.previous)} to ${kindName(kind)} for this folder and folders inside it without their own rule. `
+      + (warningSaid(st, kind)?.said || ""), () => openIn(e, f, scope));
+    take(n, now);
+    toast(`Opening in ${e.name}. This folder${now.opened_with_inside ? " and folders inside it" : ""} will use ${kindModels(kind)}. Start a new conversation.`, "ok");
+  }));
   const editorsHere = (st.editors || []).filter((e) => e.opens && e.state !== "other");
   const folder = h("input", { type: "text", class: "mono folder", value: S.folder, "data-key": "start.folder", "aria-label": "Project folder",
     placeholder: st.can_choose_folder ? "Project folder: type its path, or Choose…" : "Project folder: type its path",
@@ -496,7 +514,7 @@ function startSection(st) {
         onclick: () => open(S.folder) }, "Terminal"),
       ...editorsHere.map((e) => h("button", { class: kind, disabled: Boolean(why) || opening,
         title: `Opens the folder in ${e.name}, with Claude Code there on ${kindModels(kind)}. `
-          + `This turns DA Private Coder on in ${e.name}; other folders aren't affected.`,
+          + `Turns on folder rules in ${e.name}. Existing rules for folders inside still apply.`,
         onclick: () => openIn(e, S.folder) }, e.name))),
     why ? h("div", { class: "small bad-text" }, why) : null,
     recent.length ? h("div", { class: "recent", "data-scroll": "recent" }, recent) : null,
@@ -577,7 +595,7 @@ function askProxy(what, said) {
 // each row says whose it is, among Setup's others
 function proxyRows(st, named = false) {
   const p = st.proxy || {}, needs = proxyNeeds(st);
-  const doing = p.step || S.proxyDoing;
+  const doing = p.step || S.proxyDoing || (p.run === "stopping" ? "stop" : "");
   const button = (label, what, said, more = {}) => h("button", { class: "small", disabled: Boolean(doing), onclick: () => askProxy(what, said), ...more }, label);
   const next = (is) => ({ class: `small${needs === is ? " primary" : ""}`, disabled: Boolean(doing) || needs !== is });
   const row = (done, of, words, detail, ...actions) => check(done, [done === null ? h("span", { class: "spinner" }) : null, done === null ? " " : "",
@@ -608,7 +626,7 @@ function proxyRows(st, named = false) {
     : p.pays === "credits" ? row(false, "Tinfoil", "Signed in with API credits", "Sessions here use your plan, not credits. Sign out, then sign in again and "
       + "choose your Pro or Ultra plan.", signOut)
       : doing === "sign-in" ? row(null, "Tinfoil", "Signing in", "Finish on Tinfoil's page in your browser: choose your Pro or Ultra plan.", cancel)
-        : row(false, "Tinfoil", "Not signed in", "Opens Tinfoil's page in your browser: choose your Pro or Ultra plan there.",
+        : row(false, "Tinfoil", "Not signed in", p.auth_error || "Opens Tinfoil's page in your browser: choose your Pro or Ultra plan there.",
           button("Sign in", "sign-in", "", next("sign-in")));
   if (doing === "sign-in" && p.page) {
     signedIn.querySelector(".body").append(h("label", { class: "address small muted" }, "No page in your browser? Open this address there:",
@@ -616,17 +634,28 @@ function proxyRows(st, named = false) {
   }
 
   // the sessions that stop with it
-  const n = (st.sessions || []).filter((s) => (PROVIDERS[s.provider] || {}).signsIn).length;
+  const n = p.sessions ?? (st.sessions || []).filter((s) => (PROVIDERS[s.provider] || {}).signsIn).length;
   const stop = n ? twice("Stop", `Click again: stops ${n} session${n === 1 ? "" : "s"}`, "stop", "Tinfoil's proxy is stopped.")
     : button("Stop", "stop", "Tinfoil's proxy is stopped.");
   const at = (p.url || "").replace("http://", "");
   // `why` while it runs: what the sessions read of it couldn't be written (tinfoil_helper.py _note)
-  const running = p.run === "running" ? row(true, "Tinfoil proxy", "Running", p.why ? h("span", { class: "bad-text" }, p.why)
+  const running = p.run === "stopping" || (["stop", "sign-out"].includes(doing) && p.run !== "stopped")
+    ? row(null, "Tinfoil proxy", "Stopping", p.why || "Waiting for the local port to close.")
+    : p.run === "running" ? row(true, "Tinfoil proxy", "Running", p.why ? h("span", { class: "bad-text" }, p.why)
     : h("span", { class: "mono", title: p.usual ? null : "Another program on this computer has its usual port, 3301" }, at), stop)
     : p.run === "starting" ? row(null, "Tinfoil proxy", "Starting", "Checking Tinfoil's enclave", stop)
       : p.run === "failed" ? row(false, "Tinfoil proxy", "Not running", h("span", { class: "bad-text" }, `${p.why || "It ended"}. Trying again by itself.`),
         button("Try now", "start"), stop)
         : row(false, "Tinfoil proxy", "Stopped", "Private sessions need it running.", button("Start", "start", "", next("start")));
+  const checked = p.attestation;
+  const count = h("span", { class: "activity" }, `${p.active || 0} active · ${p.waiting || 0} waiting`);
+  const info = h("div", { class: "proxy-info small" },
+    h("div", { class: "row" }, h("span", { class: "muted" }, `Auto-start ${st.tinfoil_proxy === false ? "off" : "on"}`),
+      p.run !== "stopped" ? count : null),
+    checked && p.run === "running" ? h("div", { class: checked.error ? "bad-text" : "muted" },
+      checked.error ? "Router check failed" : checked.enclave, " · ", (checked.t || "").slice(0, 16).replace("T", " ")) : null,
+    h("div", { class: "warn-text" }, "While running, other programs on this computer can use your plan."));
+  running.querySelector(".body").append(info);
   return [installed, signedIn, running];
 }
 
@@ -636,7 +665,7 @@ const setupHasProxy = (st) => needsSetup(st) && !S.setupOwn && Boolean((PROVIDER
 // Its panel, under Start: where private sessions are on a Tinfoil plan, and wherever it runs or is being set up
 function proxySection(st) {
   const p = st.proxy;
-  if (!p || setupHasProxy(st) || !(onPlan(st) || p.run !== "stopped" || p.step)) return null;
+  if (!p || setupHasProxy(st) || !(onPlan(st) || p.sessions || p.run !== "stopped" || p.step)) return null;
   // installed: said in the heading, for a row less in a window that shows everything at once
   const [installed, ...rows] = proxyRows(st);
   return panel("proxy", ["Tinfoil proxy", p.installed ? h("span", { class: "said" }, p.version) : null, aboutProxy()], p.installed ? null : installed, ...rows);
@@ -652,19 +681,28 @@ const aboutProxy = () => about("Tinfoil proxy", "Tinfoil's own program. It signs
 let proxyLook = null;
 function watchProxy() {
   const p = (S.state && S.state.proxy) || {};
-  if (proxyLook || !(p.step || S.proxyDoing || ["starting", "failed"].includes(p.run))) return;
+  if (proxyLook || !(p.step || S.proxyDoing || ["starting", "failed", "running", "stopping"].includes(p.run))) return;
   proxyLook = setTimeout(async () => {
     let now = null;
     try { now = document.hidden ? null : await api("GET", "/api/tinfoil-proxy"); } catch { /* the next look says */ }
     proxyLook = null;
-    if (!now) return watchProxy();
+    if (!now || p !== S.state.proxy) return watchProxy();
     const was = S.state.proxy;
-    const moved = now.run !== was.run || now.step !== was.step || now.pays !== was.pays || now.installed !== was.installed;
+    const moved = now.since !== was.since || now.run !== was.run || now.step !== was.step || now.pays !== was.pays || now.installed !== was.installed;
+    // Frequent activity polls skip the request log. Only a full refresh
+    // supplies the check, and only the same proxy run can keep it.
+    if (now.since && now.since === was.since) now.attestation = was.attestation;
     S.state.proxy = now;
+    if (onPlan(S.state)) S.state.tinfoil_attestation = now.attestation;
+    if (!moved && now.run === "running" && now.sessions === was.sessions && now.why === was.why) {
+      const activity = $(".proxy-info .activity");
+      if (activity) activity.textContent = `${now.active || 0} active · ${now.waiting || 0} waiting`;
+      return watchProxy();
+    }
     // how far a download is never closes a list being chosen from
     if (moved || (!editing() && JSON.stringify(now) !== JSON.stringify(was))) render(); else watchProxy();
     if (moved) await guarded(refresh);
-  }, p.run === "failed" && !p.step && !S.proxyDoing ? 3000 : 700);
+  }, ["failed", "running"].includes(p.run) && !p.step && !S.proxyDoing ? 2500 : 700);
 }
 
 // The lists of models that couldn't be read are asked for again (by whatever shows them next: wantModels): a key was
@@ -918,23 +956,26 @@ function providerCells(st, tab, p, save) {
   const choosing = S.tab === tab && S.customUrl && PROVIDERS[S.customUrl] && PROVIDERS[S.customUrl].own ? S.customUrl : "";
   const shownNow = choosing || p.provider;
   const spec = PROVIDERS[shownNow] || {};
+  const options = providersFor(p.kind);
+  if (!options.includes(shownNow)) options.push(shownNow);
   const label = KINDS[p.kind].label;
   const pick = h("select", { "data-key": `${tab}.provider`, "aria-label": `Provider, ${label} sessions`, onchange: (e) => {
     const v = e.target.value;
     // one of your own needs its address first: asked, then saved with it
-    if (PROVIDERS[v].own && v !== p.provider) { S.tab = tab; S.customUrl = v; delete S.drafts.url; render(); }
+    if (PROVIDERS[v].own && v !== p.provider) { S.tab = tab; S.customUrl = v; render(); }
     else { S.customUrl = ""; save({ provider: v }, `Saved. ${label} sessions now use ${PROVIDERS[v].name}.`); }
-  } }, providersFor(p.kind).map((v) => h("option", { value: v, selected: v === shownNow }, PROVIDERS[v].label)));
+  } }, options.map((v) => h("option", { value: v, selected: v === shownNow }, PROVIDERS[v]?.label || v)));
   const provider = [pick], key = [];
   if (spec.own) {
-    const url = h("input", { type: "text", class: "mono", value: S.drafts.url ?? (choosing ? "" : p.base_url || ""),
+    const address = `url:${tab}:${shownNow}`;
+    const url = h("input", { type: "text", class: "mono", value: S.drafts[address] ?? (choosing ? "" : p.base_url || ""),
       "data-key": `${tab}.url`, "aria-label": `The address of your provider, ${label} sessions`,
       title: `${spec.address} It must be https, except on this computer or your local network. `
         + "A user name and password in it are kept in your keyring, not in the settings file.",
-      placeholder: spec.placeholder, oninput: (e) => { S.drafts.url = e.target.value; },
+      placeholder: spec.placeholder, oninput: (e) => { S.drafts[address] = e.target.value; },
       onkeydown: (e) => { if (e.key === "Enter") go(); } });
     const go = () => save({ provider: shownNow, base_url: url.value.trim() }, `Saved. ${label} sessions now use it.`)
-      .then((done) => { if (done) { S.customUrl = ""; delete S.drafts.url; render(); } });      // its API key, now
+      .then((done) => { if (done) { S.customUrl = ""; delete S.drafts[address]; render(); } });      // its API key, now
     provider.push(h("div", { class: "row" }, url, h("button", { class: "small primary", onclick: go }, "Save")));
   }
   const pk = (st.provider_keys || {})[tab];
@@ -997,7 +1038,7 @@ function listSaid(st, tab) {
   if (!p) return "";
   const prices = "Prices are per million tokens: input / cached input / output";
   const sealedBy = serviceOf(st, tab);
-  if (sealedBy === "tinfoil") return `Tinfoil's models, every one end-to-end encrypted, post-quantum. ${prices}, as Tinfoil lists them`
+  if (sealedBy === "tinfoil") return `Tinfoil's models, every one end-to-end encrypted. ${prices}, as Tinfoil lists them`
     + (PROVIDERS[p.provider] && PROVIDERS[p.provider].signsIn ? " for API use: on your plan you aren't charged them." : ".");
   if (sealedBy === "chutes") return tab === "tee" ? `Chutes' -TEE models, every one end-to-end encrypted (partial privacy). ${prices}.`
     : "Chutes' models that support tool calls: its -TEE ones (marked 🔐) end-to-end encrypted with partial privacy, the "
@@ -1096,16 +1137,38 @@ function kindSettings(st, tab) {
   const asTheyAre = ["anthropic", "custom-anthropic"].includes(p.provider);
   cells.check_effort = asTheyAre ? h("span", { class: "small muted" }, "As Claude Code asks")
     : choice("check_effort", "Checks", LEVELS, p.check_effort || "low", (v) => save({ check_effort: v }));
-  cells.context = choice("context", "Context", CONTEXTS, p.context, (v) => save({ context: Number(v) }));
-  // a number, or empty for the provider's own, which it then shows
-  const limit = (key, said, label) => h("label", { class: "limit" }, h("input", { type: "number", min: "0", step: "1", inputmode: "numeric",
-    "data-key": `${tab}.${key}`, "aria-label": `${label}, ${kindIs} sessions`, value: p[key] === null || p[key] === undefined ? "" : String(p[key]),
-    placeholder: String((p.own_limits || {})[key] || "none"), onchange: (e) => {
-      const typed = e.target.value.trim();
-      // what isn't a number reads as empty here: never taken for "the provider's own"
-      if (e.target.validity && e.target.validity.badInput) { toast("A limit is a whole number, or empty for the provider's own.", "error"); render(); return; }
-      save({ [key]: typed === "" ? null : Number(typed) }, "Saved. Running sessions follow it too.");
-    } }), said);
+  const contexts = CONTEXTS.some(([n]) => n === p.context) ? CONTEXTS
+    : [...CONTEXTS, [p.context, p.context % 1000 ? String(p.context) : `${p.context / 1000}K`]];
+  cells.context = choice("context", "Context", contexts, p.context, (v) => save({ context: Number(v) }));
+  const limit = (key, said, label) => {
+    const field = `${tab}.${key}`, draft = `${field}.${p.provider}`;
+    const value = S.drafts[draft] ?? (p[key] == null ? "" : String(p[key]));
+    const auto = h("span", { class: "auto", hidden: value !== "" }, "Auto");
+    const remember = (e) => {
+      if (e.target.validity?.badInput) return;
+      S.drafts[draft] = e.target.value;
+      auto.hidden = e.target.value !== "";
+    };
+    const commit = (e) => {
+      if (e.target.validity?.badInput) { toast("A limit is a whole number, or empty for the provider's own.", "error"); return; }
+      remember(e);
+      const entered = e.target.value, typed = entered.trim();
+      const pending = S.savingLimits ||= {};
+      if (pending[draft] === entered) return;
+      pending[draft] = entered;
+      save({ [key]: typed === "" ? null : Number(typed) }, "Saved. Running sessions follow it too.").then((done) => {
+        if (pending[draft] !== entered) return;
+        delete pending[draft];
+        if (done && S.drafts[draft] === entered) delete S.drafts[draft];
+      });
+    };
+    return h("label", { class: "limit" }, h("input", { type: "number", min: "0", step: "1", inputmode: "numeric",
+      "data-key": field, "aria-label": `${label}, ${kindIs} sessions`, value,
+      placeholder: String((p.own_limits || {})[key] || "none"), oninput: remember, onchange: commit,
+      // After a redraw the new field starts with the draft, so a blur alone fires no change.
+      onblur: (e) => { if (e.target.isConnected && S.drafts[draft] !== undefined && !e.target.validity.badInput) commit(e); },
+      onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); } }), h("span", {}, said, auto));
+  };
   cells.limits = h("div", { class: "row limits" }, limit("requests_at_once", "at once", "Requests at once"),
     limit("requests_per_minute", "a minute", "Requests a minute"));
   cells.web_search = [choice("web_search", "Web search", SEARCH_CHOICES, p.web_search,
@@ -1236,9 +1299,10 @@ function whereItWent(last) {
 // what a session runs, in a line: its provider and the models it started with (default, Opus, Quick)
 function sessionRuns(s, kind) {
   const [model, opus, quick] = (s.models || []).map((m) => shortModel(m, kind));
-  if (!model) return "";
+  const provider = s.provider === "custom" && s.service ? s.service : s.provider;
+  if (!model) return provider ? `Runs on ${providerSaid(provider)}` : "Provider unknown";
   const more = [opus && opus !== model ? `Opus: ${opus}` : "", quick && quick !== model ? `Quick: ${quick}` : ""].filter(Boolean);
-  return `Runs on ${providerSaid(s.provider)}: ${model}${more.length ? ` (${more.join(", ")})` : ""}`;
+  return `Runs on ${provider ? providerSaid(provider) : "unknown provider"}: ${model}${more.length ? ` (${more.join(", ")})` : ""}`;
 }
 
 // requests refused here since the session's last answer, which went nowhere: said apart from where its answers come
@@ -1259,18 +1323,22 @@ function sessionsSection(st) {
   const list = st.sessions || [];
   const rows = list.map((s) => {
     const kind = SESSIONS.includes(s.kind) ? s.kind : "standard";
-    const ok = s.answered;
-    const [chip, how, means] = ok ? sentChip(ok) : ["", "", ""];
+    const last = s.last?.sent ? s.last : s.answered || (s.refused ? null : s.last);
+    const known = last && typeof last.sent === "string";
+    const [chip, how, means] = known ? sentChip(last) : ["", "Privacy unknown", ""];
     const runs = sessionRuns(s, kind);
     return h("div", { class: "session" },
-      h("div", { class: "row" }, chipOf(kind),
+      h("div", { class: "row" }, h("b", {}, KINDS[s.kind]?.label || s.profile || "Session"),
         h("span", { class: "path", title: s.folder }, h("bdi", { dir: "ltr" }, s.folder || "?")),
         h("span", { class: "small muted" }, s.editor ? `in ${s.editor}` : "in a terminal")),
-      runs ? h("div", { class: "small muted" }, runs) : null,
-      ok ? h("div", { class: "small" }, `Last answer ${ok.t.slice(11, 16)}: `, h("b", { class: "mono" }, ok.model || "?"),
-        ok.asked_for ? ` (a background task; Claude Code asked for ${ok.asked_for})` : "", " ", h("span", { class: `chip ${chip}`, title: means || null }, how), " ",
-        whereItWent(ok))
-        : h("div", { class: "small muted" }, "No answers yet."),
+      h("div", { class: "small" }, runs),
+      last ? h("div", { class: "small" }, `${last === s.answered ? "Last answer" : "Last request"} ${last.t.slice(11, 16)} · `,
+        last.provider && last.provider !== s.provider ? `${providerSaid(last.provider)} · ` : "",
+        last.model && last.model !== s.models?.[0] ? h("b", { class: "mono" }, last.model, " · ") : null,
+        h("span", { class: `chip ${chip}`, title: means || (known ? whereItWent(last) : null) }, how),
+        last.sent === "tee" ? " NanoGPT can read it." : last.sent === "clear" ? " The provider can read it." : "",
+        last.asked_for ? ` (Claude Code asked for ${last.asked_for})` : "")
+        : s.refused ? null : h("div", { class: "small muted" }, "No requests yet · privacy unknown"),
       s.refused ? h("div", { class: "small refused", title: s.refused.error || null }, refusedSaid(s)) : null,
       // an error the provider gave, after the last answer (out of credit, say): said as it came
       s.last && s.last.error && s.last.sent ? h("div", { class: "small bad-text" }, s.last.error) : null,
@@ -1321,19 +1389,29 @@ function editorSection(st) {
   });
 
   // a folder's choice: a kind of session, or off the list (it then does as every other folder does)
-  const rows = f.list.map((x) => h("div", { class: "item" },
+  const rows = f.list.map((x) => {
+    const [inherited, parent] = st.folder_inheritance?.[x.folder] || [f.other, ""];
+    const after = `This folder then uses ${kindName(inherited)}${parent ? " from " + parent : ", like all other folders"}.`;
+    return h("div", { class: "item" },
     h("span", { class: "path", title: x.folder }, h("bdi", { dir: "ltr" }, x.folder)),
     h("select", { class: `inline kind-${x.profile}`, "data-key": `folder:${x.folder}`, "aria-label": `What ${x.folder} runs`,
-      onchange: (e) => set({ folder: x.folder, profile: e.target.value },
-      `Saved. New conversations in this folder use ${modelsOf(e.target.value)}.`) },
+      onchange: (e) => {
+        const profile = e.target.value;
+        const apply = () => set({ folder: x.folder, profile }, `Saved. New conversations use ${modelsOf(profile)}.`);
+        if (x.only) return apply();
+        e.target.value = x.profile;
+        confirmChange(`Change ${x.folder} to ${kindName(profile)}?`,
+          "Folders inside it without their own rule will change too. " + (warningSaid(st, profile)?.said || ""), apply);
+      } },
       profileChoices(x.profile)),
     h("label", { class: "tick small muted", title: "Ticked: every folder inside this one that isn't listed itself runs the same way. "
-      + "Not ticked: this folder only." }, h("input", { type: "checkbox", checked: !x.only, "data-key": `inside:${x.folder}`,
+      + "Unticked includes this folder and its Claude Code worktrees." }, h("input", { type: "checkbox", checked: !x.only, "data-key": `inside:${x.folder}`,
       onchange: (e) => set({ folder: x.folder, profile: x.profile, only: !e.target.checked },
-        e.target.checked ? "Saved. The folders inside it run the same way." : "Saved. It applies to this folder only.") }), "folders inside too"),
-    h("button", { class: "small ghost", title: `Remove from the list. This folder then uses ${kindName(f.other)}, like all other folders.`,
-      onclick: () => set({ folder: x.folder, profile: "" },
-        `Removed. New conversations there use ${f.other ? modelsOf(f.other) : "normal Claude Code"}, like all other folders.`) }, "×")));
+        e.target.checked ? "Saved. The folders inside it run the same way." : "Saved. This folder and its Claude Code worktrees keep this rule.") }), "folders inside too"),
+    h("button", { class: "small ghost", title: `Remove from the list. ${after}`, "aria-label": `Remove ${x.folder}. ${after}`,
+      onclick: () => confirmChange(`Remove ${x.folder}?`, after + (x.only ? "" : " Folders inside may change too."),
+        () => set({ folder: x.folder, profile: "", inherited: [inherited, parent] }, `Removed. ${after}`)) }, "×"));
+  });
 
   // a folder typed or chosen here goes on the list as Private: the safe choice, changed in its row
   const add = () => set({ folder: S.drafts.editorFolder || "", profile: "private" },
@@ -1357,14 +1435,14 @@ function editorSection(st) {
   const on = st.editors.some((e) => e.state === "on" && e.mode === PER_FOLDER);
   return panel("editor", [`Claude Code in ${names.join(" and ")}`,
     about(`Claude Code in ${names.join(" and ")}`, "Choose which folders' Claude Code uses DA Private Coder, each with the folders "
-      + "inside it or on its own. A folder opened from Start Claude Code is listed on its own. Turn DA Private Coder on in each "
+      + "inside it or on its own. A new folder opened from Start includes its Claude Code worktrees. Existing folders keep their scope. Turn DA Private Coder on in each "
       + "editor for the list to apply there.",
     "Changes apply to new conversations. A conversation already open in a folder whose setting changes stops at its next "
       + "request: open a new Claude Code tab to continue.")],
     switches,
     f.error ? h("div", { class: "warnbox" }, f.error) : null,
     on ? null : h("div", { class: "warnbox" }, `DA Private Coder is off in ${names.length > 1 ? "both editors" : names[0]}, so this list isn't used yet. Turn it on above.`),
-    h("div", { class: "folders" }, rows, other),
+    h("div", { class: "folders", "data-scroll": "folder-list" }, rows), other,
     SESSIONS.includes(f.other) ? warningOf(st, f.other) : null,
     addRow);
 }
@@ -1395,13 +1473,13 @@ function stopButton() {
 // binds; done again once five minutes old, or once past the time the document says it holds until
 function tinfoilChecked(ta, plan = false) {
   const at = ta.t ? ta.t.slice(0, 16).replace("T", " ") : "";
-  const until = ta.expires_at ? ` It holds until ${ta.expires_at.slice(0, 16).replace("T", " ")} UTC.` : "";
-  return `Last checked ${at}.${until} A session on Tinfoil checks it before sending anything: Tinfoil's V3 attestation, `
-    + "fetched from Tinfoil's own address without your key and checked on this computer, then each request sealed to "
-    + "the key it names (post-quantum where it offers that) over a connection pinned to its attested TLS key. It is "
-    + "checked again once five minutes old, or sooner once past the time it holds until."
-    + (plan ? " On your plan, both go through Tinfoil's proxy on this computer: the router checked is the one it "
-      + "uses, which may not be the one checked here, and it is the proxy that pins the TLS key." : "");
+  const until = ta.expires_at ? ` Document expiry ${ta.expires_at.slice(0, 16).replace("T", " ")} UTC.` : "";
+  if (ta.error) return `Check failed ${at}. ${ta.error}`;
+  return `Last checked ${at}.${until} A session on Tinfoil checks Tinfoil's V3 attestation before sending a request. `
+    + "The document is checked on this computer and each request is sealed to the key it names. "
+    + (plan ? "This check goes through the local proxy, which pins the router's TLS key. "
+      : "This check goes directly to Tinfoil. Private Coder pins the router's TLS key. ")
+    + "Sessions check again after five minutes, or sooner if the document expires.";
 }
 
 function verifySection(st) {
@@ -1417,6 +1495,7 @@ function verifySection(st) {
       toast(model ? `${model}: ${attestedAs(attestation)}.` : service === "tinfoil" ? "Tinfoil's router is verified."
         : "The enclave is verified.", "ok", 4000);
     } catch (e) {
+      if (service === "tinfoil" && !S.stopping) await guarded(refresh);
       if (!S.stopping) throw e;
       toast("The check was stopped: nothing it finds is kept.", "info", 4000);      // asked for: not a failure
     } finally { S.checking = ""; S.stopping = false; render(); }
@@ -1426,17 +1505,30 @@ function verifySection(st) {
   const button = (key, label, start, more = {}) => [h("button", { class: "small", disabled: Boolean(S.checking), ...more, onclick: start },
     S.checking === key ? "Checking…" : label), S.checking === key ? [h("span", { class: "spinner" }), stopButton()] : null];
   // an enclave: what it is, whether its last check held, what that found (`found`: an attestation) and its Check button
-  const enclave = (name, found, unchecked, explained, ...check) => h("div", { class: "attest" },
-    h("div", { class: "row" }, h("b", {}, name), found ? h("span", { class: "chip ok" }, `verified · ${suiteWords(found)}`)
-      : h("span", { class: "chip" }, "not checked yet"), about(name, found && found.summary, ...explained), h("span", { class: "grow" }), ...check),
-    // cut after two lines, and whole behind the ⓘ
-    found ? h("div", { class: "small found" }, when(found.t), found.summary) : h("div", { class: "small muted" }, unchecked),
-    found && found.key_sha256 ? h("div", { class: "fingerprint", title: `The enclave's key fingerprint (SHA-256): ${found.key_sha256}` },
-      `Key SHA-256 ${found.key_sha256}`) : null);
+  const enclave = (name, found, unchecked, explained, ...check) => {
+    const expired = found?.expires_at && Date.parse(found.expires_at) <= Date.now();
+    const status = !found ? "not checked yet" : found.error ? "check failed" : expired ? "expired"
+      : `verified · ${suiteWords(found)}`;
+    return h("div", { class: "attest" },
+      h("div", { class: "row" }, h("b", {}, name),
+        h("span", { class: `chip ${!found ? "" : found.error || expired ? "bad" : "ok"}` }, status),
+        about(name, found && found.summary, ...explained), h("span", { class: "grow" }), ...check),
+      found ? h("div", { class: `small${found.error ? " bad-text" : ""}` },
+        found.enclave ? h("bdi", { class: "mono" }, found.enclave, " · ") : null,
+        (found.t || "").slice(0, 16).replace("T", " "),
+        found.expires_at ? ` · ${expired ? "expired" : "expires"} ${found.expires_at.slice(0, 16).replace("T", " ")} UTC` : "",
+        found.error ? " · " + found.error : "") : h("div", { class: "small muted" }, unchecked),
+      found?.summary ? h("div", { class: "small found" }, found.summary) : null,
+      found?.key_sha256 ? h("div", { class: "fingerprint", title: `The enclave's key fingerprint (SHA-256): ${found.key_sha256}` },
+        `Key SHA-256 ${found.key_sha256}`) : null);
+  };
   const ta = st.tinfoil_attestation;
   const onTinfoil = serviceOf(st, "private") === "tinfoil";
-  const tinfoil = onTinfoil || ta ? enclave("Tinfoil's router", ta, "Free, no key. A session on Tinfoil checks it before sending anything.",
-    ["Preliminary.", ta ? tinfoilChecked(ta, onPlan(st)) : ""], ...button("tinfoil", "Check now", () => run("", "tinfoil"))) : null;
+  const plan = onPlan(st);
+  const tinfoil = onTinfoil || ta ? enclave(plan ? "Tinfoil router · plan proxy" : "Tinfoil router · direct", ta,
+    plan ? "Checks the router used by this run of the proxy." : "Free, no key. A session on Tinfoil checks it before sending anything.",
+    ["Preliminary.", ta ? tinfoilChecked(ta, plan) : ""], ...button("tinfoil", "Check now", () => run("", "tinfoil"),
+      { disabled: Boolean(S.checking) || (plan && st.proxy?.run !== "running") })) : null;
   // NanoGPT's, unless private sessions run on Tinfoil and it was never checked: nothing of theirs uses it then
   const nano = onTinfoil && !a ? null : enclave("NanoGPT private", a, "Free. Every session checks it before sending anything.",
     ["Every session checks it before sending anything, and every five minutes after that."],
@@ -1506,21 +1598,25 @@ function usageSection(st) {
     const where = r.provider && r.provider !== "nanogpt" ? ` · ${providerSaid(r.provider)}` : "";
     const what = r.kind === "search"
       ? `web search${r.what ? `, ${r.what}` : ""}${r.results !== null && r.results !== undefined ? ` · ${r.results} results` : ""}`
-      : r.what + (r.kind === "vision" ? " (image)" : "") + (r.check ? " (auto mode check)" : "") + where
-        + (r.waited >= 1 ? ` · waited ${Math.round(r.waited)} s` : "");
+      : r.what + (r.kind === "vision" ? " (image)" : "") + (r.check ? " (auto mode check)" : "") + where;
+    const wait = r.waited ? (r.waited < 1 ? "<1 s" : `${Math.round(r.waited)} s`) : "—";
+    const detail = `${r.t} · Wait ${wait} · In ${tokens(r.input)} · Cached ${tokens(r.cached)} · Out ${tokens(r.output)}`;
     const row = h("tr", { class: r.error ? "bad has-note" : "" },
-      h("td", {}, r.t.slice(5, 16)),
-      h("td", { class: "what", title: what + (r.waited >= 1 ? " for its turn (Settings, Limits)" : "")
+      h("td", { class: "when" }, r.t.slice(5, 16)),
+      h("td", { class: "what", title: what
         + (r.refused ? `\nRefused ${r.refused} time${r.refused === 1 ? "" : "s"} for the provider's limit, then asked again` : "")
-        + (r.asked_for ? `\nClaude Code asked for ${r.asked_for}` : "") }, what),
+        + (r.asked_for ? `\nClaude Code asked for ${r.asked_for}` : "") },
+        h("span", { class: "wide-model" }, what),
+        h("details", { class: "compact-model" }, h("summary", {}, what), h("div", {}, detail))),
       h("td", {}, h("span", { class: `chip ${chip}`, title: means || null }, how)),
-      h("td", { class: "num" }, tokens(r.input)),
-      h("td", { class: "num" }, tokens(r.cached)),
-      h("td", { class: "num" }, tokens(r.output)),
+      h("td", { class: "num wait", title: "Time waiting for a turn" }, wait),
+      h("td", { class: "num tokens" }, tokens(r.input)),
+      h("td", { class: "num tokens" }, tokens(r.cached)),
+      h("td", { class: "num tokens" }, tokens(r.output)),
       h("td", { class: "num", title: r.estimated ? "estimated from the provider's listed prices" : "" },
         money(r.cost, true) + (r.estimated ? "~" : "")));
     // what went wrong, under it and wrapped: a column of its own would be off the window's edge
-    return r.error ? [row, h("tr", { class: "bad note" }, h("td", { colspan: "7" }, r.error))] : [row];
+    return r.error ? [row, h("tr", { class: "bad note" }, h("td", { colspan: "8" }, r.error))] : [row];
   });
   return panel("usage", ["Usage", h("span", { class: "said" }, usageSaid(u)),
     about("Usage", "Each request, its tokens and its cost, never its content. The request log's address is in Setup.",
@@ -1532,7 +1628,8 @@ function usageSection(st) {
       + "or signed reply shows its request reached the attested enclave: one with no reply to check is ⚠ not shown to "
       + "reach it. Hover over a mark for what in it is the gateway's word.")],
     rows.length ? h("table", { class: "usage" },
-      h("thead", {}, h("tr", {}, ["When", "Model", "Sent", "In", "Cached", "Out", "Cost"].map((c) => h("th", {}, c)))),
+      h("thead", {}, h("tr", {}, ["When", "Model", "Sent", "Wait", "In", "Cached", "Out", "Cost"].map((c, i) =>
+        h("th", { class: ["when", "", "", "wait", "tokens", "tokens", "tokens", ""][i] }, c)))),
       h("tbody", {}, rows)) : h("div", { class: "small muted" }, "Nothing yet. Each request's cost will show here, never its content."));
 }
 
@@ -1563,8 +1660,12 @@ function render() {
   const sections = { setup: setupSection, start: startSection, proxy: proxySection, sessions: sessionsSection, editor: editorSection,
     models: modelsSection, verify: verifySection, usage: usageSection };
   const scroll = page.scrollTop, scrolled = scrollsAt(page), focused = fieldAt(page, document.activeElement);
+  const expanded = new Set([...page.querySelectorAll(".compact-model[open]")].map((el) => el.parentNode.title + el.lastChild.textContent));
   page.className = S.setupFirst ? "setup-first" : "";
   page.replaceChildren(...layout(S.setupFirst, (name) => sections[name](st)));
+  if (expanded.size) for (const el of page.querySelectorAll(".compact-model")) {
+    if (expanded.has(el.parentNode.title + el.lastChild.textContent)) el.open = true;
+  }
   page.scrollTop = scroll;
   scrollsBack(page, scrolled);
   fieldBack(page, focused);

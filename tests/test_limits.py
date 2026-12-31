@@ -270,6 +270,9 @@ async def test_a_request_claude_code_gave_up_isnt_sent_and_one_cut_short_holds_n
     """Over a real connection, as Claude Code closes it (Esc)."""
     fake = Busy(30)
     p, logged = session(tmp_path, fake, at_once=1)
+    from unittest.mock import AsyncMock
+    # serve starts a real verifier independently of the stand-in model.
+    p.enclave.current = AsyncMock()
     sock, ready = proxy.listen(), asyncio.Event()
     port = sock.getsockname()[1]
     serving = asyncio.create_task(proxy.serve(p, sock, ready=lambda _: ready.set()))
@@ -382,3 +385,67 @@ def test_the_window_saves_a_limit_and_a_new_provider_starts_with_its_own(monkeyp
     m.save_profile("private", {"requests_at_once": 50, "requests_per_minute": 500})
     m.save_profile("private", {"provider": "tinfoil-plan"})
     assert config.load().profile("private").limits == Limits(5, 30)
+
+
+async def test_cancelling_a_middle_waiter_keeps_both_neighbors_in_order(tmp_path):
+    queue = line(tmp_path, at_once=1)
+    held = queue.turn()
+    await held.take()
+    order = []
+
+    async def run(index):
+        turn = queue.turn()
+        await turn.take()
+        order.append(index)
+        turn.let_go()
+
+    tasks = [asyncio.create_task(run(i)) for i in range(3)]
+    await asyncio.sleep(0)
+    assert len(queue.waiting) == 3
+    tasks[1].cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tasks[1]
+    held.let_go()
+    await asyncio.wait_for(asyncio.gather(tasks[0], tasks[2]), 3)
+    assert order == [0, 2] and not queue.waiting and not queue.active
+
+
+@pytest.mark.parametrize("image", [False, True])
+async def test_switching_off_just_as_a_slot_opens_blocks_chat_and_images(tmp_path, image):
+    fake = Busy(0)
+    p, _ = session(tmp_path, fake, at_once=1)
+    activity = []
+    p.line.on_activity = lambda active, waiting: activity.append((active, waiting))
+    held = p.line.turn()
+    await held.take()
+    body = message(text=[{"type": "text", "text": "see"}, PNG]) if image else message()
+    task = asyncio.create_task(call(p, "POST", "/v1/messages", body))
+    async with asyncio.timeout(3):
+        while not p.line.waiting:
+            await asyncio.sleep(0)
+    p._gate = lambda: "Switched off."
+    held.let_go()
+    response = await asyncio.wait_for(task, 3)
+    assert response.status_code == 403
+    assert not fake.calls and not fake.described
+    assert (1, 1) in activity and activity[-1] == (0, 0)
+    p._gate = None
+    await asyncio.wait_for(held.take(), 1)
+    held.let_go()
+
+
+async def test_disconnect_checked_on_admission_even_between_polls(tmp_path):
+    queue = line(tmp_path, at_once=1)
+    held = queue.turn()
+    await held.take()
+
+    async def gone():
+        return True
+
+    task = asyncio.create_task(queue.turn(gone=gone).take())
+    await asyncio.sleep(0)
+    held.let_go()
+    with pytest.raises(Gone):
+        await asyncio.wait_for(task, 3)
+    await asyncio.wait_for(held.take(), 1)
+    held.let_go()

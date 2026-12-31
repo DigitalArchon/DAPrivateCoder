@@ -25,17 +25,16 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
-import ctypes
-import ctypes.util
+import fcntl
 import hashlib
 import json
 import os
 import platform
 import re
 import shutil
-import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -75,7 +74,8 @@ STOP_SECONDS = 5
 REDIRECTING = ("TINFOIL_OAUTH_AUTHORIZE_URL", "TINFOIL_OAUTH_TOKEN_URL", "TINFOIL_OAUTH_REVOKE_URL")
 PLAN, CREDITS = "plan", "credits"
 # what the window's proxy is doing (Runner): FAILED is started again by itself
-OFF, STARTING, RUNNING, FAILED = "stopped", "starting", "running", "failed"
+OFF, STARTING, RUNNING, FAILED, STOPPING = "stopped", "starting", "running", "failed", "stopping"
+STOP_TIMEOUT = "Tinfoil's proxy is still stopping. Its local port may still be open. Wait for Stopped before continuing."
 # the page the sign-in opens in the browser, as the proxy prints it: Tinfoil's, and nothing else is shown as it
 SIGN_IN_PAGE = re.compile(r"https://dash\.tinfoil\.sh/\S+")
 
@@ -197,26 +197,35 @@ def auth_file() -> Path:
     return Path(named) if named else Path.home() / ".tinfoil" / "proxy_auth.json"
 
 
-def signed_in() -> str:
-    """What the proxy's sign-in pays with: PLAN, CREDITS (an API key of its own, which pays per token), or "" for no
-    sign-in that still holds. Only which kind it is, is read: a plan's is renewed with a refresh token, a key has none."""
+def sign_in_status() -> tuple[str, str]:
+    """Payment type and a display-safe error. Never include sign-in data in an error."""
     try:
         with open(auth_file(), "rb") as f:
             kept = json.loads(f.read(1 << 16))
-    except (OSError, ValueError):
-        return ""
-    if not isinstance(kept, dict):
-        return ""
-    if kept.get("refresh_token"):
-        return PLAN
-    if not kept.get("access_token"):
-        return ""
-    try:
-        until = datetime.fromisoformat(str(kept.get("expires_at") or ""))
-    except ValueError:
-        return CREDITS
-    # Go writes a time that isn't set as the year 1: a key without an end
-    return CREDITS if until.year <= 1 or until > datetime.now(timezone.utc) else ""
+        if not isinstance(kept, dict):
+            raise ValueError
+        access, refresh = kept.get("access_token", ""), kept.get("refresh_token", "")
+        if not isinstance(access, str) or not isinstance(refresh, str):
+            raise ValueError
+        until = None
+        if "expires_at" in kept:
+            until = datetime.fromisoformat(kept["expires_at"])
+            if until.utcoffset() is None:
+                raise ValueError
+        if refresh.strip():
+            return PLAN, ""  # the proxy renews an expired token
+        # Go uses year 1 for a key without an end.
+        if access.strip() and (until is None or until.year == 1 or until > datetime.now(timezone.utc)):
+            return CREDITS, ""
+        return "", ""
+    except FileNotFoundError:
+        return "", ""
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+        return "", "The saved Tinfoil sign-in is damaged or unreadable. Sign in again."
+
+
+def signed_in() -> str:
+    return sign_in_status()[0]
 
 
 def _clean(env: dict[str, str]) -> dict[str, str]:
@@ -254,8 +263,8 @@ def _command(name: str, seconds: float, stop: threading.Event, env: dict[str, st
         raise HelperError("Tinfoil's proxy isn't installed.")
     with tempfile.TemporaryFile() as words:
         try:
-            process = subprocess.Popen([str(program), name], stdin=subprocess.DEVNULL, stdout=words, stderr=words,
-                                       start_new_session=True, env=_clean(env), preexec_fn=_dies_with_us())
+            process = subprocess.Popen(_launch(program, name), stdin=subprocess.DEVNULL, stdout=words, stderr=words,
+                                       start_new_session=True, env=_clean(env))
         except OSError as e:
             raise HelperError(f"Tinfoil's proxy couldn't be started: {e.strerror or e}") from e
         deadline = time.monotonic() + seconds
@@ -279,19 +288,48 @@ def _command(name: str, seconds: float, stop: threading.Event, env: dict[str, st
             raise HelperError(f"Tinfoil's proxy couldn't do that{f': {why}' if why else '.'}")
 
 
+@contextlib.contextmanager
+def sign_in_lock(*, signing_out: bool = False):
+    """Exclude the CLI's logout from starting the window's proxy and signing in.
+    The window checks this lock even when hidden, so it can stop for the CLI."""
+    try:
+        path = config.made(config.state_dir()) / "tinfoil-sign-in.lock"
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    except OSError as e:
+        raise HelperError("The Tinfoil sign-in lock couldn't be opened.") from e
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_NB | (fcntl.LOCK_EX if signing_out else fcntl.LOCK_SH))
+        except OSError as e:
+            raise HelperError("Tinfoil's sign-in is changing. Try again when it finishes.") from e
+        yield
+    finally:
+        os.close(fd)
+
+
 def login(stop: threading.Event | None = None, page: Callable[[str], None] | None = None) -> str:
     """Sign in, in the user's browser: what it pays with now (signed_in). Blocking; `stop` ends it, and `page` is told
     the address of Tinfoil's page, for a browser that didn't open. A plan's sign-in already there (the user's own
     proxy's) is used as it is."""
-    if signed_in() == PLAN:
-        return PLAN
-    _command("login", LOGIN_SECONDS, stop or threading.Event(), hostenv.user_env(), page)
-    return signed_in()
+    with sign_in_lock():
+        if signed_in() == PLAN:
+            return PLAN
+        _command("login", LOGIN_SECONDS, stop or threading.Event(), hostenv.user_env(), page)
+        return signed_in()
 
 
 def logout() -> None:
     """Sign out: the sign-in is revoked at Tinfoil and its file removed."""
-    _command("logout", LOGOUT_SECONDS, threading.Event(), hostenv.host_env())
+    from . import gate
+    with sign_in_lock(signing_out=True):
+        # A CLI sign-out asks the window to stop via the lock. Never revoke
+        # while it is still advertising a listener or waiting for it to exit.
+        until = time.monotonic() + STOP_SECONDS + 4
+        while shared()["run"] != OFF and gate.window_open():
+            if time.monotonic() >= until:
+                raise HelperError(STOP_TIMEOUT)
+            time.sleep(0.1)
+        _command("logout", LOGOUT_SECONDS, threading.Event(), hostenv.host_env())
 
 
 # ---------------------------------------------------------------------- running it
@@ -308,14 +346,20 @@ def _port() -> int:
     raise HelperError("No port on this computer is free for Tinfoil's proxy.")
 
 
-def _dies_with_us():
-    """For Popen's preexec_fn: SIGTERM to the program once the thread that started it is gone (with this process).
-    What it calls is looked up here, before the fork."""
-    try:
-        prctl = ctypes.CDLL(ctypes.util.find_library("c") or None).prctl
-    except (OSError, AttributeError):
-        return None
-    return lambda: prctl(1, signal.SIGTERM, 0, 0, 0)            # PR_SET_PDEATHSIG
+# The launcher runs after exec. In a threaded window Python code between
+# fork and exec can deadlock on locks inherited from another thread.
+_LAUNCH = """
+import ctypes, os, signal, sys
+if ctypes.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0) != 0:
+    sys.exit("Could not arrange for Tinfoil's proxy to exit with Private Coder.")
+if os.getppid() != int(sys.argv[1]):
+    sys.exit(1)
+os.execv(sys.argv[2], sys.argv[2:])
+"""
+
+
+def _launch(program: Path, *args: str) -> list[str]:
+    return [sys.executable, "-I", "-S", "-c", _LAUNCH, str(os.getpid()), str(program), *args]
 
 
 def shared_path() -> Path:
@@ -338,14 +382,22 @@ class Runner:
         self._now = {"run": OFF, "url": "", "why": ""}
 
     def state(self) -> dict:
-        """{"run": OFF, STARTING, RUNNING or FAILED, "url": its address while it runs, "why": what stopped it or kept it
+        """{"run": OFF, STARTING, RUNNING, STOPPING or FAILED, "url": its address while it runs, "why": what stopped it or kept it
         from starting}."""
         with self._lock:
+            self._reap()
             return dict(self._now)
+
+    def _reap(self) -> None:
+        run = self._run
+        if run and run.stopped and not run.thread.is_alive() and (run.process is None or run.process.poll() is not None):
+            self._run = None
+            self._note(OFF)
 
     def start(self) -> None:
         """Run it, if it isn't: at once, as `state` says how it goes. One waiting to be started again is started now."""
         with self._lock:
+            self._reap()
             if self._closed:
                 return
             if self._run is not None:
@@ -359,14 +411,20 @@ class Runner:
     def stop(self, seconds: float = STOP_SECONDS) -> bool:
         """End it, and wait `seconds` at most for that: whether it has ended. Nothing uses it from now on either way."""
         with self._lock:
-            run, self._run = self._run, None
-            self._note(OFF)
-        if run is None:
-            return True
-        run.stopped = True
-        run.wake.set()
+            run = self._run
+            if run is None:
+                self._note(OFF)  # also remove a stale shared file at startup
+                return True
+            run.stopped = True
+            run.wake.set()
+            self._note(STOPPING)
         run.thread.join(seconds)
-        return not run.thread.is_alive()
+        with self._lock:
+            self._reap()
+            if self._run is run:
+                self._now["why"] = STOP_TIMEOUT
+                return False
+            return True
 
     def close(self) -> None:
         """`stop`, for good: the window is closing."""
@@ -385,15 +443,20 @@ class Runner:
                 path.unlink(missing_ok=True)
                 return
             config.made(path.parent)
+            since = time.time_ns()
+            if now == RUNNING:
+                self._now["since"] = since
             config.write_private(path, json.dumps({"run": now, "port": int(url.rsplit(":", 1)[1]) if url else 0, "why": why,
-                                                   "since": time.time_ns()}))
+                                                   "since": since}))
         except OSError as e:
             # sessions would go by what it said before: said here, where the user can do something about it
             self._now["why"] = f"{path} couldn't be written: {e.strerror or e}"
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
 
     def _say(self, run: _Run, now: str, url: str = "", why: str = "") -> None:
         with self._lock:
-            if self._run is run:
+            if self._run is run and not run.stopped:
                 self._note(now, url, why)
 
     def _keep(self, run: _Run) -> None:
@@ -419,12 +482,15 @@ class Runner:
         lines: collections.deque[str] = collections.deque(maxlen=20)
         try:
             program = self._find()
+            if run.stopped:
+                return False, ""
             if program is None:
                 raise HelperError("it isn't installed")
             port = _port()
-            process = subprocess.Popen([str(program), "--bind", "127.0.0.1", "--port", str(port)],
+            process = subprocess.Popen(_launch(program, "--bind", "127.0.0.1", "--port", str(port)),
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                       env=_clean(hostenv.host_env()), start_new_session=True, preexec_fn=_dies_with_us())
+                                       env=_clean(hostenv.host_env()), start_new_session=True)
+            run.process = process
         except (HelperError, OSError, subprocess.SubprocessError) as e:
             return False, str(e)
 
@@ -432,7 +498,6 @@ class Runner:
             """What it says, read so that it never waits to say it; its end wakes the run."""
             for line in process.stderr:
                 lines.append(line.decode(errors="replace"))
-            process.wait()
             run.wake.set()
         reader = threading.Thread(target=read, daemon=True, name="tinfoil-proxy-says")
         reader.start()
@@ -453,7 +518,7 @@ class Runner:
                     time.sleep(0.05)
             self._say(run, RUNNING, url)
             while not run.stopped and process.poll() is None:
-                run.wake.wait()
+                run.wake.wait(1)
                 run.wake.clear()
             if not run.stopped:
                 reader.join(1)
@@ -461,6 +526,10 @@ class Runner:
         finally:
             _end(process)
             reader.join(1)
+            if process.poll() is None:
+                run.stopped = True
+                with self._lock:
+                    self._note(STOPPING, why=STOP_TIMEOUT)
 
 
 class _Run:
@@ -470,6 +539,7 @@ class _Run:
         self.stopped = False
         self.wake = threading.Event()           # stopped, started again now, or the program has ended
         self.thread: threading.Thread
+        self.process: subprocess.Popen | None = None
 
 
 class Running(NamedTuple):
@@ -489,7 +559,7 @@ def shared() -> dict:
     said = said if isinstance(said, dict) else {}
     port, since = said.get("port"), said.get("since")
     port = port if type(port) is int and 0 < port < 65536 else 0
-    run = said.get("run") if said.get("run") in (STARTING, FAILED) or (said.get("run") == RUNNING and port) else OFF
+    run = said.get("run") if said.get("run") in (STARTING, FAILED, STOPPING) or (said.get("run") == RUNNING and port) else OFF
     return {"run": run, "port": port, "why": str(said.get("why") or ""), "since": since if type(since) is int else 0}
 
 
@@ -507,7 +577,11 @@ class Shared:
             except TimeoutError:
                 raise HelperError("What Tinfoil's proxy is doing couldn't be read in time.") from None
             if said["run"] == RUNNING:
+                if not said["since"]:
+                    raise HelperError("Tinfoil's proxy run couldn't be identified. Restart it in the window.")
                 return Running(f"http://127.0.0.1:{said['port']}", said["since"])
+            if said["run"] == STOPPING:
+                raise ProxyOff("Tinfoil's proxy is stopping.")
             if said["run"] == OFF:
                 raise ProxyOff("Tinfoil's proxy is stopped. Start it in DA Private Coder's window (Tinfoil proxy).")
             if said["run"] == FAILED:

@@ -183,7 +183,7 @@ def test_a_private_session_offers_nanogpt_or_tinfoil_and_a_tee_one_nanogpt_or_ch
     code = script("PROVIDERS", "KINDS", "providersFor", "serviceOf", "SEALED_KINDS", "kindOn") + """
 const test = ([kind, service]) => [providersFor(kind), kindOn({ services: { [kind]: service } }, kind).chip[1]];"""
     assert run(code, [["private", "tinfoil"], ["tee", "chutes"], ["tee", ""], ["standard", "chutes"]]) == [
-        [["nanogpt", "tinfoil", "tinfoil-plan"], "end-to-end encrypted (Tinfoil, post-quantum)"],
+        [["nanogpt", "tinfoil", "tinfoil-plan"], "end-to-end encrypted (Tinfoil)"],
         [["nanogpt", "chutes"], "end-to-end encrypted (Chutes, partial)"],
         [["nanogpt", "chutes"], "TEE: not end-to-end encrypted"],
         [["nanogpt", "chutes", "openrouter", "anthropic", "custom", "custom-anthropic"], "not private"]]
@@ -216,7 +216,7 @@ def test_a_sealed_request_and_an_attestation_say_which_suite_they_seal_with():
     checked = script("tinfoilChecked") + "\nconst test = (ta) => tinfoilChecked(ta);"
     said, older = run(checked, [{"t": "2026-12-21T22:01:02", "expires_at": "2026-12-26T20:19:30Z"},
                                 {"t": "2026-12-01T10:00:00"}])
-    assert said.startswith("Last checked 2026-12-21 22:01. It holds until 2026-12-26 20:19 UTC. ")
+    assert said.startswith("Last checked 2026-12-21 22:01. Document expiry 2026-12-26 20:19 UTC. ")
     assert "Tinfoil's V3 attestation" in said and "checked on this computer" in said and "bundle" not in said
     assert older.startswith("Last checked 2026-12-01 10:00. A session on Tinfoil")
 
@@ -287,7 +287,7 @@ const test = ([s, kind]) => [sessionRuns(s, kind), refusedSaid(s)];"""
     assert began[1].startswith("Refused 21:36: claude-opus-5-5 (2 requests), nothing sent. This conversation began in "
                                "Claude Code as usual, on claude-opus-5-5")
     assert other == ["Runs on NanoGPT: glm-5-3", "Refused 21:36: claude-sonnet-5-5, nothing sent."]
-    assert plain == ["", ""]
+    assert plain == ["Runs on NanoGPT", ""]
 
 
 def test_start_says_what_its_kind_runs_and_settings_are_tabs_not_its_toggle():
@@ -759,7 +759,7 @@ const test = () => {
                         "NanoGPT and the company running the model"]
     assert [h.rstrip("i") for h in heads] == ["Privateend-to-end encrypted", "TEETEE: not end-to-end encrypted", "Standardnot private"]
     assert sealed == ["Only the verified enclave", "Only the model's instance, on Chutes' word", "OpenRouter and the company running the model"]
-    assert "(Tinfoil, post-quantum)" in sealed_heads[0] and "(Chutes, partial)" in sealed_heads[1]
+    assert "(Tinfoil)" in sealed_heads[0] and "(Chutes, partial)" in sealed_heads[1]
     assert efforts == ["private.reasoning", "tee.reasoning", "standard.reasoning"] and labelled
 
 
@@ -815,7 +815,7 @@ const test = () => {
                           ["tee.requests_at_once", "", "none", "Requests at once, TEE sessions"]] and len(fields) == 6
     assert sent == [["private", {"requests_at_once": 8}], ["private", {"requests_at_once": None}], ["private", {"requests_per_minute": 0}]]
     assert said == [["A limit is a whole number, or empty for the provider's own.", "error"]]
-    assert drawn == ["at oncea minute"] * 3
+    assert drawn == ["at onceAutoa minuteAuto"] * 3
 
 
 def test_usage_says_how_long_a_request_waited_for_its_turn():
@@ -823,12 +823,12 @@ def test_usage_says_how_long_a_request_waited_for_its_turn():
 const sentChip = () => ["", "sealed", ""], providerSaid = (p) => p, tokens = String, money = () => "", panel = (n, t, ...c) => h("div", {}, ...c),
   about = () => null, usageSaid = () => "";
 const row = (more) => ({ t: "2026-12-31 02:14:09", kind: "request", provider: "tinfoil-plan", what: "glm-5-3", error: "", ...more });
-const test = () => all(usageSection({ usage: { last: [row({ waited: 12.4, refused: 1 }), row({ waited: 0.6, refused: 0 }), row({})] } }), "td")
-  .filter((d) => d.attrs.class === "what").map((d) => [text(d), d.attrs.title]);"""
+const test = () => all(usageSection({ usage: { last: [row({ waited: 12.4, refused: 1 }), row({ waited: 0.6, refused: 0 }), row({})] } }), "tr")
+  .slice(1).map((r) => [text(all(r, "summary")[0]), all(r, "td")[1].attrs.title, text(all(r, "td")[3]), text(all(r, "details")[0])]);"""
     waited, little, none = node(code)
-    assert waited == ["glm-5-3 · tinfoil-plan · waited 12 s", "glm-5-3 · tinfoil-plan · waited 12 s for its turn (Settings, Limits)\n"
-                      "Refused 1 time for the provider's limit, then asked again"]
-    assert little == none == ["glm-5-3 · tinfoil-plan"] * 2
+    assert waited[:3] == ["glm-5-3 · tinfoil-plan", "glm-5-3 · tinfoil-plan\nRefused 1 time for the provider's limit, then asked again", "12 s"]
+    assert little[2] == "<1 s" and none[2] == "—"
+    assert "Wait 12 s" in waited[3] and "Cached" in waited[3]
 
 
 def test_what_isnt_private_is_said_in_the_open_where_the_kind_is_chosen():
@@ -960,3 +960,32 @@ def test_its_panel_is_there_where_it_is_used_and_in_setup_at_the_first_start():
 const other = { ...plan, config: { profiles: { private: { provider: "nanogpt" } } }, setup: "nanogpt" };
 const test = () => [[plan, {}], [{ ...plan, setup_ready: false }, {}], [other, {}], [other, { run: "running", url: "http://127.0.0.1:3301" }]]
   .map(([st, p]) => Boolean(proxySection({ ...st, proxy: { ...base, ...p } })));""") == [True, False, False, True]
+
+
+def test_saved_custom_provider_context_and_limit_drafts_survive_redraw():
+    code = SETTINGS + KINDS_SHOWN + """
+const test = () => {
+  const st = state({ services: { private: "tinfoil" } }, { private: { provider: "custom", context: 256000, base_url: "https://inference.tinfoil.sh/v1" } });
+  const field = (page, key) => all(page, "input").find((i) => i.attrs["data-key"] === key);
+  field(modelsSection(st), "private.requests_at_once").attrs.oninput({ target: { value: "9" } });
+  const next = modelsSection(st);
+  const selected = (key) => chosen(all(next, "select").find((s) => s.attrs["data-key"] === key))[0][0];
+  return [selected("private.provider"), selected("private.context"), field(next, "private.requests_at_once").attrs.value,
+    field(next, "tee.requests_at_once").attrs.value];
+};"""
+    assert node(code) == ["custom", "256000", "9", ""]
+
+
+def test_running_sessions_never_borrow_a_new_profiles_privacy_badge():
+    code = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "shortModel", "sessionRuns", "sessionsSection",
+                  "POST_QUANTUM", "suiteWords", "whereItWent", "TEE_CLEAR", "REPLY", "TEE_UNPROVEN", "SENT",
+                  "chutesTip", "replyTip", "sentChip", "panel") + TREE + """
+const about = () => null;
+const test = () => {
+  const session = { kind: "tee", provider: "nanogpt", models: ["TEE/model"] };
+  const page = (last) => text(sessionsSection({ services: { tee: "chutes", private: "tinfoil" }, sessions: [{ ...session, last }] }));
+  return [page(null), page({ t: "2026-12-31 16:40:00", sent: "tee", status: 200, model: "TEE/model" })];
+};"""
+    before, after = node(code)
+    assert "Runs on NanoGPT" in before and "privacy unknown" in before
+    assert "NanoGPT can read it" in after and "Chutes" not in before + after and "post-quantum" not in before + after

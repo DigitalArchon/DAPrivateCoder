@@ -341,7 +341,8 @@ starts with it on 127.0.0.1 and which ends with it:
 - **Only while DA Private Coder is open.** Before each request the proxy asks whether it may: the
   app holds a lock while it is open, which ends with it however it ends, and a session your editor
   started also reads the editor's switch and its folder's choice. Closed, or switched off, the next
-  request is refused, saying so, and nothing is sent. A reply already under way is asked about
+  request is refused. Queued requests check permission and the client connection again when
+  admitted and before sending, including image descriptions and retries. A reply already under way is asked about
   again, every second as it passes, and stopped there once the app is closed or the switch is off,
   its request to the model with it, saying why. The session's web search asks the same before each
   search ([below](#web-searches-and-the-pages-claude-code-reads)).
@@ -466,11 +467,15 @@ allowance only to a sign-in through a program of its own, so the app runs **Tinf
   refuses the second. Signing out revokes it at Tinfoil.
 - **Other programs could use your plan while the proxy runs.** It listens on a port of this computer
   (3301, or the next free one) and asks who is there of no one, so another program running here could
-  send requests on your plan. It couldn't read yours. The proxy runs while the app is open, one for
-  every session on the plan, until you press Stop; it ends with the app, however the app ends.
-- **Stopped means stopped.** No session runs a proxy of its own: with the window's stopped, a request
-  is refused and nothing is sent. A proxy that ends by itself is started again, and the router it
-  chooses then is verified before anything is sealed to it.
+  send requests on your plan. It couldn't read yours. The window shows the local address and
+  how many requests from Private Coder are active or waiting. These counts exclude other programs.
+- **Stop** disables automatic startup, and the window revokes session access while the helper
+  exits. The window shows **Stopping** until exit is confirmed. Sign-out waits for shutdown.
+  The proxy also stops when no profile or live session uses the plan.
+- **Router checks** apply to one run of the proxy. The app checks the address and run identifier
+  after verification and before dispatch. It discards results from an earlier run even if the proxy
+  reuses its port. **Check now** follows the selected route. A failed check supersedes an earlier
+  success on that route.
 - **Nothing falls back to API credits.** When the allowance is used up, the request is refused, with
   the time it resets, and isn't tried again.
 
@@ -786,12 +791,13 @@ It can't prove that nothing else on the computer reports.
   which suite, status, tokens, cost, seconds, how long it waited for its turn, and errors without an address's password), each
   enclave's attestation and what was attested (with the suite its key seals with), each TEE reply's check (and with the setting on, who ran its model, as RedPill's record
   said), each image described and each search. Never what was said.
-- **Running sessions**: `~/.local/state/daprivatecoder/sessions/`, each session's settings file with
-  its token, and what it runs where, readable only by you and gone with the session;
-  `window.lock`, held while the app is open; `limits/`, when each request of the last minute went to a
-  provider with limits (times alone: not which session's, nor what it was); `tinfoil-proxy.json`, while
-  Tinfoil's proxy runs, its port on this computer; and `proxy-errors.log`, what the proxies write when
-  something goes wrong.
+- **Running sessions** keep private files in `~/.local/state/daprivatecoder/sessions/`. Each
+  session has its settings and token, launch provider, service, models, folder and editor. Plan
+  sessions also report active and waiting counts. The files go away with the session.
+  The app holds `window.lock` while open. The `limits/` folder holds timestamps for rate limits.
+  The window shares the local port, status and run identifier in `tinfoil-proxy.json`.
+  The empty `tinfoil-sign-in.lock` file coordinates sign-out with the command line.
+  The proxies write errors to `proxy-errors.log`.
 - **The editor's script** in `~/.local/share/daprivatecoder/editor/`, in a folder only you can open
   (set so as the window starts, where an earlier version left it open to your group or to everyone),
   and, if you installed them, `claude-private` and `daprivatecoder` in `~/.local/bin`. With the editor's switch on, its user

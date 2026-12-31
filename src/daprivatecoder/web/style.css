@@ -175,6 +175,11 @@ select.inline { padding-top: 2px; padding-bottom: 2px; font-size: 13px; }
 .chip { flex: none; max-width: 100%; white-space: normal; }
 #top .title { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 14px; }
 #version { font-weight: 400; }
+@media (max-width: 520px) {
+  #top { gap: 5px; }
+  #status { white-space: normal; line-height: 1.25; }
+  #status-text { overflow-wrap: anywhere; }
+}
 
 /* what a setting means, behind its ⓘ */
 .about { flex: none; width: 16px; height: 16px; padding: 0; border-radius: 50%; background: transparent; color: var(--muted);
@@ -243,9 +248,11 @@ select.inline { padding-top: 2px; padding-bottom: 2px; font-size: 13px; }
 .cell .row > input { width: auto; }
 .cell .warnbox { margin-top: 0; }
 /* the two limits, each a number and what it counts */
-.cell .row.limits { flex-wrap: nowrap; gap: 8px; }
-.limit { display: flex; align-items: center; gap: 6px; flex: 1 1 0; min-width: 0; white-space: nowrap; color: var(--muted); font-size: 12.5px; }
-.cell .limit > input { flex: 1 1 34px; width: 34px; min-width: 34px; max-width: 90px; padding-left: 7px; padding-right: 4px; }
+.cell .row.limits { flex-wrap: wrap; gap: 4px 8px; }
+.limit { display: flex; align-items: center; gap: 6px; flex: 1 1 118px; min-width: 0; white-space: nowrap; color: var(--muted); font-size: 12.5px; }
+.limit input::placeholder { color: var(--muted); }
+.limit .auto:not([hidden]) { display: block; font-size: 11px; color: var(--text); }
+.cell .limit > input { flex: 1 1 64px; width: 64px; min-width: 64px; max-width: 90px; padding-left: 7px; padding-right: 4px; }
 label.tick { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; }
 label.tick input { margin: 0; }
 /* tabs for which kind's settings a narrow window shows, drawn unlike Start's toggle (which chooses what new sessions are) */
@@ -257,11 +264,12 @@ label.tick input { margin: 0; }
 .tab.kind-private.on { box-shadow: inset 0 2px 0 var(--private); }
 .tab.kind-tee.on { box-shadow: inset 0 2px 0 var(--tee); }
 .tab.kind-standard.on { box-shadow: inset 0 2px 0 var(--warn); }
-@media (max-width: 819px) {
+#settings { container: settings / inline-size; }
+@container settings (width < 820px) {
   .cell:not(.shown) { display: none; }
   .cell.now { background: none; }
 }
-@media (min-width: 820px) {
+@container settings (width >= 820px) {
   .matrix { grid-template-columns: max-content repeat(var(--kinds, 3), minmax(0, 1fr)); }
   .tabs { display: none; }
 }
@@ -283,6 +291,12 @@ label.tick input { margin: 0; }
 .model-row > label { font-size: 12.5px; color: var(--muted); }
 .model-row select { width: 100%; }
 .folders { margin: 4px 0; }
+.proxy-info { flex: 1 0 100%; }
+.proxy-info .row { justify-content: space-between; }
+.confirm { width: min(440px, 90vw); border-radius: 12px; color: var(--text); background: var(--panel);
+  border: 1px solid var(--border); padding: 18px; overflow-wrap: anywhere; }
+.confirm::backdrop { background: rgb(0 0 0 / 55%); }
+.confirm .row { justify-content: flex-end; }
 .folders select.kind-private { border-color: var(--private); }
 .folders select.kind-tee { border-color: var(--tee); }
 .folders select.kind-standard { border-color: var(--warn); }
@@ -298,7 +312,24 @@ table.usage { width: 100%; border-collapse: collapse; font-size: 12px; }
 table.usage th { text-align: left; font-weight: 600; color: var(--muted); padding: 2px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; position: sticky; top: 0; background: var(--panel); }
 table.usage th:nth-child(n + 4) { text-align: right; }
 table.usage td { padding: 2px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-table.usage .chip { white-space: nowrap; }
+table.usage .chip { display: inline-block; white-space: normal; max-width: 170px; }
+table.usage td:nth-child(3) { min-width: 150px; }
+#usage { container: usage / inline-size; }
+.compact-model { display: none; }
+@container usage (max-width: 625px) {
+  table.usage .tokens, table.usage .wide-model { display: none; }
+  table.usage .compact-model { display: block; white-space: normal; overflow-wrap: anywhere; }
+  .compact-model summary { cursor: pointer; }
+  .compact-model div { color: var(--muted); margin-top: 4px; }
+}
+@container usage (max-width: 480px) {
+  table.usage .when { display: none; }
+  table.usage .chip { max-width: 110px; }
+  table.usage td:nth-child(3) { min-width: 94px; }
+}
+@container usage (max-width: 350px) {
+  table.usage .wait { display: none; }
+}
 /* the model gives way, so that the cost is always in sight */
 table.usage td.what { width: 99%; max-width: 0; min-width: 90px; overflow: hidden; text-overflow: ellipsis; }
 table.usage td.num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -323,12 +354,21 @@ input[type=radio], input[type=checkbox] { accent-color: var(--private); width: 1
   #page { display: grid; grid-template-columns: clamp(350px, 26vw, 560px) minmax(0, 1fr); grid-template-rows: minmax(620px, 1fr); }
   #page.setup-first { grid-template-rows: auto minmax(620px, 1fr); }
   .left, .main, .mid, .side { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
-  .lower { flex: 1 1 0; min-height: 360px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 10px; }
+  .lower { flex: 1 1 0; min-height: 370px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 10px; }
   .section { display: flex; flex-direction: column; min-height: 0; }
   .panel-body, #usage .panel-body { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
-  .left > .start, .left > .proxy { flex: none; }
+  .main > .settings { flex: 0 1 auto; min-height: 190px; }
+  .left > .start, .left > .proxy { flex: 0 1 auto; min-height: 140px; }
+  #editor .panel-body { display: flex; flex-direction: column; }
+  #editor .panel-body > * { flex: none; }
+  #editor .panel-body > .folders { flex: 1 1 auto; min-height: 38px; overflow-y: auto; scrollbar-width: thin; }
+  .mid > .editor { flex: 1 1 auto; min-height: 220px; }
+  #editor .check { padding: 2px 0; }
+  #editor .panel-body > .other { border-top: 1px solid var(--border); }
+  #editor .check .body { gap: 2px 6px; }
+  #editor .check .detail { flex-basis: 110px; }
   .left > .running { flex: 1 1 0; min-height: 150px; }
-  .mid > .editor, .side > .verify { flex: 0 1 auto; min-height: 100px; }
+  .side > .verify { flex: 0 1 auto; min-height: 100px; }
   .mid > .usage { flex: 1 1 0; min-height: 140px; }
   .side > .setup { flex: 1 1 auto; min-height: 100px; }
   /* Setup across the window, all of it */
@@ -342,6 +382,11 @@ input[type=radio], input[type=checkbox] { accent-color: var(--private); width: 1
 }
 @media (min-width: 1100px) and (max-height: 800px) {
   .cell select, .cell input:not([type=checkbox]) { padding-top: 0; padding-bottom: 0; }
+  #editor .check .body { display: grid; grid-template-columns: auto 1fr auto; }
+  #editor .check .detail { line-height: 1.15; font-size: 12px; }
+  #editor .check .row { grid-column: 3; }
+  #editor .panel-body > .folders { min-height: 31px; margin-block: 2px; }
+  #editor .other { padding-block: 2px; }
   .matrix > .name { padding-top: 4px; }
   .cell { padding-top: 1px; padding-bottom: 1px; }
   .recent { max-height: 96px; }

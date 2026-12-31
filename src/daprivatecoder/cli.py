@@ -243,13 +243,16 @@ def _plan(args) -> int:
             helper.logout()
     except helper.HelperError as e:
         raise CliError(str(e)) from None
-    pays = helper.signed_in()
+    pays, error = helper.sign_in_status()
+    if error:
+        raise CliError(error)
     print({helper.PLAN: "Signed in to your Tinfoil plan.", helper.CREDITS: "Signed in, but it pays with API credits, not "
            "your plan, so DA Private Coder doesn't use it: sign out, then in again, and choose your plan."}
           .get(pays, "Not signed in to a Tinfoil plan."))
     now = helper.shared() if gate.window_open() else {"run": helper.OFF, "port": 0, "why": ""}
     print({helper.RUNNING: f"Tinfoil's proxy is running on http://127.0.0.1:{now['port']}.",
            helper.STARTING: "Tinfoil's proxy is starting.",
+           helper.STOPPING: "Tinfoil's proxy is stopping.",
            helper.FAILED: f"Tinfoil's proxy isn't running: {now['why'] or 'it ended'}. DA Private Coder keeps trying to start it."}
           .get(now["run"], "Tinfoil's proxy is stopped: start it in DA Private Coder's window (Tinfoil proxy)."))
     return 0 if pays == helper.PLAN or args.action != "sign-in" else 1
@@ -395,7 +398,12 @@ def _check(args) -> int:
     async def tinfoil() -> int:
         # Tinfoil direct (preliminary): its keyless list, then its router attested from its own V3 document, checked here
         from .llm.tinfoil_direct import TinfoilState, listing_capabilities
-        state = TinfoilState(cfg.provider_url(profile))
+        if providers.get(profile.provider).signs_in:
+            from .llm.tinfoil_plan import plan_state
+            from .tinfoil_helper import Shared
+            state = plan_state(Shared())
+        else:
+            state = TinfoilState(cfg.provider_url(profile))
         caps = capabilities.from_listing(listing_capabilities(await state.listing.fetch()))
         print("Tinfoil's models now, every one end-to-end encrypted (preliminary; prices per million tokens, input / "
               "cached input / output):")
@@ -532,7 +540,8 @@ def _serve(args) -> int:
     # (profile.models), a profile whose Opus is its default had its quick model shown as "Opus" (until Dec 2026)
     log.write("session", profile=profile.name, profile_kind=profile.kind, private=profile.private,
               models=[profile.model, profile.opus_model, profile.fast_model],
-              vision=profile.vision_model, provider=profile.provider, base_url=shown(cfg.provider_url(profile)), pid=os.getpid(),
+              vision=profile.vision_model, provider=profile.provider, service=providers.service_at(cfg.provider_url(profile)),
+              base_url=shown(cfg.provider_url(profile)), pid=os.getpid(),
               folder=os.getcwd(), editor=", ".join(name for name, _ in editors),
               **({"began_on": args.began_on} if args.began_on else {}))
     # only while DA Private Coder is open, and the editor that started it (if one did) still runs its profile
@@ -555,10 +564,17 @@ def _serve(args) -> int:
     if args.fd is not None:
         # what the window's Sessions says of it: what it runs, where, started by what
         config.made(about.parent)
-        config.write_private(about, json.dumps({
+        session = {
             "session": log.session, "profile": profile.name, "kind": profile.kind, "folder": os.getcwd(),
             "editors": [[name, str(path)] for name, path in editors], "started": time.time(),
-            "began_on": args.began_on}))
+            "provider": profile.provider, "service": p.service,
+            "models": [profile.model, profile.opus_model, profile.fast_model], "began_on": args.began_on}
+        config.write_private(about, json.dumps(session))
+        if p.spec.signs_in:
+            def activity(active, waiting):
+                session.update(active=active, waiting=waiting)
+                config.write_private(about, json.dumps(session))
+            p.line.on_activity = activity
 
     def gone() -> None:
         settings.unlink(missing_ok=True)
