@@ -237,14 +237,15 @@ const test = (st) => st.what ? setupWhat(st.what) : st.search ? searchNeedsNanog
 def test_setup_stays_where_the_window_opened_it():
     """Choosing a provider in Setup whose key isn't stored yet (Tinfoil) made setup needed again, and the whole
     section moved to the top of the window; choosing NanoGPT put it back near the end. Where it goes is settled as the
-    window opens: across the top when it was still needed then, else beside the enclaves."""
+    window opens: across the top when it was still needed then, else on the right. Tinfoil's proxy, where it is
+    used, stands beside it either way: it is set up there too."""
     code = script("needsSetup", "layout", "render", "FIELDS", "scrollsAt", "scrollsBack", "fieldAt", "fieldBack") + """
 const S = { setupFirst: null };
 const drawn = [];
 const page = { scrollTop: 0, className: "", querySelectorAll: () => [], replaceChildren: (...c) => drawn.push([page.className, c]) };
 const $ = () => page;
 const h = (tag, attrs, ...children) => ({ [attrs.class]: children.filter(Boolean) });
-const applyTheme = () => {}, renderTop = () => {}, renderBar = () => {}, watchProxy = () => {}, proxySection = () => null;
+const applyTheme = () => {}, renderTop = () => {}, renderBar = () => {}, watchProxy = () => {}, proxySection = (st) => st.proxied ? "proxy" : null;
 const [setupSection, startSection, sessionsSection, editorSection, modelsSection, verifySection,
   usageSection] = ["setup", "start", "sessions", "editor", "models", "verify", "usage"].map((n) => () => n);
 const document = { activeElement: null };
@@ -255,13 +256,17 @@ const test = (opened) => {
 };"""
     done = {"config_error": "", "claude": {"path": "/usr/bin/claude"}, "setup_ready": True}
     tinfoil = {**done, "setup_ready": False}       # Setup's provider changed to one with no key stored
-    opened_done, opened_new = run(code, [[done, tinfoil, done], [tinfoil, done, tinfoil]])
+    plan = {**done, "proxied": True}
+    opened_done, opened_new, on_a_plan, new_on_a_plan = run(
+        code, [[done, tinfoil, done], [tinfoil, done, tinfoil], [plan], [tinfoil, plan]])
 
-    def panels(side):
-        return [{"left": ["start", "sessions"]},
+    def panels(side, *below):
+        return [{"left": ["start", "sessions", *below]},
                 {"main": ["models", {"lower": [{"mid": ["editor", "usage"]}, {"side": side}]}]}]
-    assert opened_done == [["", panels(["verify", "setup"])]] * 3
-    assert opened_new == [["setup-first", ["setup", *panels(["verify"])]]] * 3
+    assert opened_done == [["", panels(["setup"], "verify")]] * 3
+    assert opened_new == [["setup-first", [{"first": ["setup"]}, *panels(["verify"])]]] * 3
+    assert on_a_plan == [["", panels(["proxy", "setup"], "verify")]]
+    assert new_on_a_plan[1] == ["setup-first", [{"first": ["setup", "proxy"]}, *panels(["verify"])]]
 
 
 def test_usages_heading_says_what_today_and_this_month_cost():

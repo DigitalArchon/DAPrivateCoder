@@ -662,7 +662,7 @@ function proxyRows(st, named = false) {
 // whether Setup shows them: the first start, with a Tinfoil plan chosen there
 const setupHasProxy = (st) => needsSetup(st) && !S.setupOwn && Boolean((PROVIDERS[st.setup] || {}).signsIn);
 
-// Its panel, under Start: where private sessions are on a Tinfoil plan, and wherever it runs or is being set up
+// Its panel, beside Setup: where private sessions are on a Tinfoil plan, and wherever it runs or is being set up
 function proxySection(st) {
   const p = st.proxy;
   if (!p || setupHasProxy(st) || !(onPlan(st) || p.sessions || p.run !== "stopped" || p.step)) return null;
@@ -1510,14 +1510,14 @@ function verifySection(st) {
     const status = !found ? "not checked yet" : found.error ? "check failed" : expired ? "expired"
       : `verified · ${suiteWords(found)}`;
     return h("div", { class: "attest" },
-      h("div", { class: "row" }, h("b", {}, name),
-        h("span", { class: `chip ${!found ? "" : found.error || expired ? "bad" : "ok"}` }, status),
-        about(name, found && found.summary, ...explained), h("span", { class: "grow" }), ...check),
-      found ? h("div", { class: `small${found.error ? " bad-text" : ""}` },
-        found.enclave ? h("bdi", { class: "mono" }, found.enclave, " · ") : null,
-        (found.t || "").slice(0, 16).replace("T", " "),
-        found.expires_at ? ` · ${expired ? "expired" : "expires"} ${found.expires_at.slice(0, 16).replace("T", " ")} UTC` : "",
-        found.error ? " · " + found.error : "") : h("div", { class: "small muted" }, unchecked),
+      h("div", { class: "row" }, h("b", {}, name), about(name, found && found.summary, ...explained), h("span", { class: "grow" }), ...check),
+      h("div", { class: `small${!found ? " muted" : found.error ? " bad-text" : ""}` },
+        h("span", { class: `chip ${!found ? "" : found.error || expired ? "bad" : "ok"}` }, status), " ",
+        ...(!found ? [unchecked] : [
+          found.enclave ? h("bdi", { class: "mono" }, found.enclave, " · ") : null,
+          (found.t || "").slice(0, 16).replace("T", " "),
+          found.expires_at ? ` · ${expired ? "expired" : "expires"} ${found.expires_at.slice(0, 16).replace("T", " ")} UTC` : "",
+          found.error ? " · " + found.error : ""])),
       found?.summary ? h("div", { class: "small found" }, found.summary) : null,
       found?.key_sha256 ? h("div", { class: "fingerprint", title: `The enclave's key fingerprint (SHA-256): ${found.key_sha256}` },
         `Key SHA-256 ${found.key_sha256}`) : null);
@@ -1547,13 +1547,13 @@ function verifySection(st) {
   const own = (t) => Number(Boolean(tee) && t.model === tee.model);
   const last = [...(st.tee_attestations || [])].sort((x, y) => own(y) - own(x)).slice(0, 4);
   const teeRows = last.map((t) => h("div", { class: "attest" },
-    h("div", { class: "row" }, h("b", {}, t.model), h("span", { class: `chip ${t.error ? "bad" : t.level === "full" ? "ok" : "tee"}` },
-      t.error ? "failed" : attestedAs(t)), t.error ? null : about(t.model, t.summary, ...(t.costs || [])), h("span", { class: "grow" }),
+    h("div", { class: "row" }, h("b", {}, t.model), t.error ? null : about(t.model, t.summary, ...(t.costs || [])), h("span", { class: "grow" }),
       ...(own(t) ? teeButton : [])),
-    h("div", { class: `small${t.error ? " bad-text" : ""}` }, when(t.t), t.error || t.what || t.summary)));
+    h("div", { class: `small${t.error ? " bad-text" : ""}` }, h("span", { class: `chip ${t.error ? "bad" : t.level === "full" ? "ok" : "tee"}` },
+      t.error ? "failed" : attestedAs(t)), " ", when(t.t), t.error || t.what || t.summary)));
   if (tee && !last.some(own)) teeRows.unshift(h("div", { class: "attest" },
-    h("div", { class: "row" }, h("b", {}, tee.model), h("span", { class: "chip" }, "not checked yet"), h("span", { class: "grow" }), ...teeButton),
-    h("div", { class: "small muted" }, "A TEE session checks it before sending it anything.")));
+    h("div", { class: "row" }, h("b", {}, tee.model), h("span", { class: "grow" }), ...teeButton),
+    h("div", { class: "small muted" }, h("span", { class: "chip" }, "not checked yet"), " ", "A TEE session checks it before sending it anything.")));
   return panel("verify", ["Enclave checks", about("Enclave checks", "A session checks the enclave of what it runs on before sending it "
     + "anything: a private model's again every five minutes, a TEE model's every 15. Check now does the same without a session.")],
     ...(onTinfoil ? [tinfoil, nano] : [nano, tinfoil]),
@@ -1635,15 +1635,17 @@ function usageSection(st) {
 
 // ------------------------------------------------------------------ the page
 
-// The panels and where they stand: Start, Tinfoil's proxy where it is used, and what runs now on the left; the settings beside them, over the editor's
-// folders and usage, and the enclaves and Setup. Setup comes first, across the window, if it was still needed when the
-// window opened. In a narrow window they follow one another in this order (style.css)
+// The panels and where they stand: Start, what runs now and the enclaves on the left; the settings beside them, over the
+// editor's folders and usage, and what is set up: Tinfoil's proxy, where it is used, and Setup. Setup comes first, across the
+// window, if it was still needed when the window opened, with the proxy beside it and the enclaves in its place. In a narrow
+// window they follow one another in this order (style.css)
 function layout(setupFirst, section) {
   const box = (name, ...inside) => h("div", { class: name }, ...inside);
-  return [setupFirst ? section("setup") : null,
-    box("left", section("start"), section("proxy"), section("sessions")),
+  const setup = () => [section("proxy"), section("setup")];
+  return [setupFirst ? box("first", ...setup().reverse()) : null,
+    box("left", section("start"), section("sessions"), setupFirst ? null : section("verify")),
     box("main", section("models"),
-      box("lower", box("mid", section("editor"), section("usage")), box("side", section("verify"), setupFirst ? null : section("setup"))))]
+      box("lower", box("mid", section("editor"), section("usage")), box("side", ...(setupFirst ? [section("verify")] : setup()))))]
     .filter(Boolean);
 }
 
