@@ -484,7 +484,7 @@ wheels = [
 
 [[package]]
 name = "daprivatecoder"
-version = "0.1.0b16"
+version = "0.2.0b1"
 source = { editable = "." }
 dependencies = [
     { name = "brotli" },
