@@ -12,8 +12,9 @@ A provider speaks one of two APIs to the proxy:
   provider of your own that copies it).
 
 Its key goes to the provider's own addresses only: one with a fixed address (OpenRouter, Anthropic, Tinfoil) to
-that address's origin (`key_origins`) and nowhere else, whatever is stored beside it, and Chutes' to Chutes' three
-hosts (llm/privacy.py CHUTES_KEY_ORIGINS, the one stated exception: its end-to-end encryption is api.chutes.ai's);
+that address's origin (`key_origins`) and nowhere else, whatever is stored beside it, Tinfoil's to its search server's
+too (TINFOIL_SEARCH_URL, attested as its router is), and Chutes' to Chutes' three hosts (llm/privacy.py
+CHUTES_KEY_ORIGINS: its end-to-end encryption is api.chutes.ai's);
 NanoGPT's to the origin it was stored for (the settings' base_url, which a hand edit could point anywhere:
 creds.py); a provider of your own's to its own server, by host and port (`account`).
 
@@ -36,6 +37,8 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 # the Messages API's version, where the window lists a provider's models (Claude Code sends its own with each request)
 ANTHROPIC_VERSION = "2023-06-01"
+# Tinfoil's own search server (llm/tinfoil_search.py), which takes the same API key as its models
+TINFOIL_SEARCH_URL = "https://websearch.tinfoil.sh/mcp"
 
 APIS = ("openai", "anthropic")
 AUTHS = ("bearer", "x-api-key")
@@ -108,7 +111,7 @@ PROVIDERS: dict[str, Provider] = {p.id: p for p in (
                        "standard": ("zai-org/GLM-5.3", "deepseek-ai/DeepSeek-V4-Pro-0813",
                                     "deepseek-ai/DeepSeek-V4.1-Flash-1017", "")}),
     Provider("tinfoil", "Tinfoil", "Tinfoil", base_url=TINFOIL_BASE_URL, kinds=("private",),
-             key_hint="tinfoil.sh, API keys", key_origins=frozenset({TINFOIL_ORIGIN}),
+             key_hint="tinfoil.sh, API keys", key_origins=frozenset({TINFOIL_ORIGIN, _origin(TINFOIL_SEARCH_URL)}),
              defaults={"private": ("glm-5-3", "kimi-k3-1-pro", "deepseek-v4-1-flash", "deepseek-v4-1-flash")}),
     # the same models at the same address, paid by a Pro or Ultra plan: sealed here, carried by Tinfoil's proxy, which
     # adds the sign-in (llm/tinfoil_plan.py). It has no key, and never sends Tinfoil's. Its limits are what Tinfoil
@@ -126,6 +129,11 @@ PROVIDERS: dict[str, Provider] = {p.id: p for p in (
     Provider("custom-anthropic", "your provider", "Another provider (Anthropic-compatible)", api="anthropic",
              auth="x-api-key", own_address=True, key_optional=True),
 )}
+
+
+def search_account(mode: str, nanogpt_url: str) -> tuple[str, str]:
+    """(whose key a web search of `mode` (config.WEB_SEARCH) is made with, the address it goes to)."""
+    return ("tinfoil", TINFOIL_SEARCH_URL) if mode == "tinfoil" else ("nanogpt", nanogpt_url)
 
 
 def get(provider: str) -> Provider:

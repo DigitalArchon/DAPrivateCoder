@@ -42,7 +42,8 @@ part; this says what each part does, and what it doesn't. To report a vulnerabil
   this computer to an attested Chutes instance (partial privacy). In a **standard** session it goes
   in the clear to your provider and the company that runs the model (on Chutes, a `-TEE` model's
   is sealed all the same).
-- **Web searches**, through NanoGPT to a search provider, in the clear, whatever the session.
+- **Web searches**, whatever the session: through NanoGPT to a search provider, in the clear, or, if
+  you choose Tinfoil's, sealed to its attested search server, which asks a search company.
 - **The app's checks of an enclave**, before anything is sent to it: to NanoGPT, Intel, NVIDIA,
   Tinfoil and Sigstore, and to RedPill only if you turn that on. On Tinfoil directly, only to
   Tinfoil's own address: its attestation document carries what checking it needs.
@@ -85,7 +86,8 @@ HTTPS. With your NanoGPT key, the app sends it:
   and reserves the charge), and the sealed request itself ([Private sessions](#private-sessions));
 - for a TEE model: the request for its attestation, and, after each reply, for the record NanoGPT
   keeps of it ([TEE sessions](#tee-sessions));
-- the web searches ([below](#web-searches-and-the-pages-claude-code-reads)).
+- the web searches, except where you chose Tinfoil's
+  ([below](#web-searches-and-the-pages-claude-code-reads)).
 
 Without a key: its list of models, with their prices and what each can do; the list of Private Mode
 models; a private model's attestation, which comes through NanoGPT's relay; and the list of hosts
@@ -209,13 +211,32 @@ is the session's id in the record's address, and nothing else: no key, none of y
 RedPill then sees your computer's internet address, and that one of its models was used around
 then. It goes over HTTPS, by the same rules as the app's other checks.
 
-### Search providers (through NanoGPT)
+### Search providers (through NanoGPT or Tinfoil)
 
-The app never talks to a search provider itself: NanoGPT passes each search on, to Linkup with
-**Keep nothing** (the default), or to Perplexity and Kagi with **Best results**, and then to Valyu
-when the chosen one fails on NanoGPT's side, or to Linkup when your NanoGPT account requires zero
-data retention. The provider reads the query; what it keeps is its own policy, except Linkup's,
-which keeps nothing.
+The app never talks to a search company itself. NanoGPT passes a search on to Linkup (the default
+for private and TEE sessions), or to Perplexity and Kagi, and then to Valyu when the chosen one fails
+on NanoGPT's side, or to Linkup when your NanoGPT account requires zero data retention. NanoGPT and
+the provider read the query; what the provider keeps is its own policy, except Linkup's, which keeps
+nothing. Tinfoil's search server passes a search on to Exa ([next](#tinfoils-search-server-websearchtinfoilsh)).
+
+### Tinfoil's search server (websearch.tinfoil.sh)
+
+Only for a kind of session whose **Web search** is **Tinfoil**. Each query goes to
+`https://websearch.tinfoil.sh/mcp` with your Tinfoil key, sealed on this computer to that server's
+attested enclave, over a connection pinned to the TLS key the attestation proved. Without the key, and
+to the same host: its attestation, Tinfoil's V3 document for a fresh random number of the app's.
+It is checked as Tinfoil's router is ([below](#on-tinfoil-directly-preliminary)), against the
+search server's own published code (`tinfoilsh/confidential-websearch`): another of Tinfoil's enclaves
+in its place is refused. An answer the enclave didn't seal isn't used.
+
+- **Exa**, the search company the enclave asks, reads the query. It comes from the enclave, with the
+  enclave's key, so Exa isn't told who asked. By Tinfoil's documentation Exa keeps nothing (zero data
+  retention). The app can't check what happens at Exa.
+- **Tinfoil** sees your account, your internet address, when you searched, sizes and what it cost,
+  not the query.
+- The app asks for both of the server's filters: one takes what looks like personal details out of a
+  query before Exa gets it, the other withholds results that hold instructions to the model. The
+  result says when either did something.
 
 ### Anthropic
 
@@ -290,11 +311,11 @@ as usual (plain `claude`, or a folder not chosen for DA Private Coder) is Anthro
   provider of your own's moved from `https://` to `http://`) gets no key; the window, the commands
   and Claude Code are told why, and to store the key again for the new address if that is where it
   should go. A key stored before this rule takes the address it is first used with. OpenRouter's,
-  Anthropic's and Tinfoil's keys go to their own address alone (`https://openrouter.ai`,
-  `https://api.anthropic.com`, `https://inference.tinfoil.sh`), whatever is stored beside them. A
+  Anthropic's and Tinfoil's keys go to their own addresses alone (`https://openrouter.ai`,
+  `https://api.anthropic.com`, and `https://inference.tinfoil.sh` with, for web search,
+  `https://websearch.tinfoil.sh`), whatever is stored beside them. A
   Chutes key goes to Chutes' three hosts alone (`llm.chutes.ai`, `api.chutes.ai`, `claude.chutes.ai`),
-  over https: the one exception to a key going only to the address it was stored for, since
-  Chutes' end-to-end encryption is api.chutes.ai's. A Chutes key stored for a provider of your own
+  over https, since Chutes' end-to-end encryption is api.chutes.ai's. A Chutes key stored for a provider of your own
   goes there only if it was stored for one of those three. The checks of an attestation (Tinfoil's
   bundle and V3 document, Sigstore, Intel, NVIDIA, Chutes' chute-wide evidence) carry no key. No key is deleted for
   it. It isn't in any log,
@@ -681,9 +702,11 @@ and refuse every one.)
 
 Claude Code's own web search runs on Anthropic's servers, so it is switched off in a session, and
 DA Private Coder gives it one of its own: a small server Claude Code starts, which searches through
-NanoGPT with your key. **No search is end-to-end encrypted**, whichever session it is in: NanoGPT
-and the search provider read each one. Without a NanoGPT key stored (a session set up with another provider's key alone), a session
-starts with web search off: no search server, and nothing searched.
+NanoGPT, or on Tinfoil, with your key there. **A search company reads each search**, whichever you
+choose and whichever session it is in: through NanoGPT, which reads it too, or from Tinfoil's enclave,
+which doesn't say who asked ([above](#tinfoils-search-server-websearchtinfoilsh)). Without that key
+stored, a session starts with web search off: no search server, and nothing searched. A search with
+Linkup or Tinfoil that fails is never tried with another provider.
 
 - **Asked first.** Claude Code asks you before each search, showing the query; an earlier "don't
   ask again" doesn't skip it. With no one to ask (`claude -p`), a search runs only where you allowed
@@ -699,7 +722,7 @@ starts with web search off: no search server, and nothing searched.
   its switch and its folder's choice still naming the session's kind. If not, nothing is sent, and
   Claude Code is told why.
 - **Limited.** A session makes at most 40 searches. Each is logged with its provider, status, the
-  number of results and the cost, never the query.
+  number of results and the cost (Tinfoil's by its listed price), never the query.
 - **Results are untrusted.** Text in them that looks like instructions to the model is named in the
   result, which you see too, and text no one can see is taken out before the model reads them.
 - **They can't speak for the app.** DA Private Coder's own notes to the model begin
@@ -852,7 +875,8 @@ write would lose it.
   live key, bound to the app's fresh number; not which software that machine runs, and for a model
   RedPill serves, the machine that runs the model is RedPill's word. (A private model's attestation
   checks its software too, against Tinfoil's signed release.)
-- **Search providers keep what they keep.** Only Linkup keeps nothing.
+- **Search companies read your searches, and keep what they keep.** Only Linkup, and Exa behind
+  Tinfoil's search, keep nothing, by what they and Tinfoil say.
 - **Claude Code acts on your computer.** It reads your files, runs commands and talks to the MCP
   servers you added, by its own permission rules: DA Private Coder sees only what it sends its
   model, its searches and the addresses WebFetch reads. A page WebFetch reads sees your internet

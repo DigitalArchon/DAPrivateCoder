@@ -41,8 +41,8 @@ REASONING = ("low", "medium", "high", "max")
 # any size between the first and the last
 CONTEXTS = (200_000, 400_000, 1_000_000)
 CONTEXT_RANGE = (100_000, 1_048_576)
-# web search (search.py): Linkup, which keeps nothing; Perplexity and Kagi; or none
-WEB_SEARCH = ("zero-retention", "best", "off")
+# web search (search.py): Linkup, which keeps nothing; Tinfoil's own, sealed to its enclave; Perplexity and Kagi; or none
+WEB_SEARCH = ("zero-retention", "tinfoil", "best", "off")
 # the most either limit on a profile's requests can be (limits.py); 0 is none
 MOST_AT_ONCE, MOST_PER_MINUTE = 100, 10_000
 AUTO = "auto"                       # a limit as its provider's own, where that is known (providers.py)
@@ -282,9 +282,12 @@ _NOTES = {
                  "# chutes (its -TEE models end-to-end encrypted to an attested instance: partial privacy, preliminary).\n"
                  "# Its API key is in your keyring, set in the window"),
     "web_search": """\
-Web search, through NanoGPT. No search is end-to-end encrypted: NanoGPT and the search provider
-# read every query (Claude Code asks you before each one, and refuses one naming this computer).
+Web search. A search company reads every query (Claude Code asks you before each one, and one naming
+# this computer is refused). All but "tinfoil" go through NanoGPT, which reads the query too.
 #   "zero-retention"  Linkup only, which keeps nothing (zero data retention). Finds less.
+#   "tinfoil"         Tinfoil's own search, encrypted to its verified server, which asks Exa: Exa reads
+#                     the query, not who asked, and keeps nothing. Needs a Tinfoil API key (a Pro or
+#                     Ultra plan's sign-in isn't one); about $0.05 a search.
 #   "best"            Perplexity to learn things, Kagi to find sites: better results, but not zero
 #                     data retention: what they keep is up to their own policies.
 #   "off"             no web search""",

@@ -102,7 +102,9 @@ def test_web_search_is_linkup_in_a_private_profile_unless_chosen_otherwise():
     assert parse('[profiles.p]\nmodel = "z-ai/glm-5.3"\n').profile("p").web_search == "best"
     p = parse('[profiles.p]\nprivate = true\nmodel = "private/glm-5-3"\nweb_search = "best"\n').profile("p")
     assert p.private and p.web_search == "best"
-    with pytest.raises(ConfigError, match="web_search must be one of zero-retention, best, off"):
+    p = parse('[profiles.p]\nprivate = true\nmodel = "private/glm-5-3"\nweb_search = "tinfoil"\n').profile("p")
+    assert p.private and p.web_search == "tinfoil"
+    with pytest.raises(ConfigError, match="web_search must be one of zero-retention, tinfoil, best, off"):
         parse('[profiles.p]\nmodel = "x"\nweb_search = "kagi"\n')
 
 
@@ -112,7 +114,7 @@ def test_settings_saved_from_the_window_keep_their_notes_and_read_back_the_same(
     saved = config.save(changed)
     assert saved.profile("private").model == "private/kimi-k3" and saved.profile("private").web_search == "best"
     text = config.config_path().read_text()
-    assert "# Web search, through NanoGPT" in text and 'model = "private/kimi-k3"' in text
+    assert "# Web search. A search company reads every query" in text and 'model = "private/kimi-k3"' in text
     assert config.load().profiles == saved.profiles
     with pytest.raises(ConfigError, match="isn't a NanoGPT Private Mode model"):
         config.save(cfg.with_profile(replace(cfg.profile("private"), opus_model="z-ai/glm-5.3")))

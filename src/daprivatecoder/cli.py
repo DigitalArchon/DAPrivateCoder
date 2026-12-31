@@ -283,7 +283,8 @@ def _status(args) -> int:
     from . import creds, editor, launcher
     cfg = config.load()
     print(f"DA Private Coder {__version__}\nSettings: {cfg.path}\nNanoGPT: {shown(cfg.base_url)}")
-    searches = {"zero-retention": "Linkup (keeps nothing)", "best": "Perplexity and Kagi (not zero retention)",
+    searches = {"zero-retention": "Linkup (keeps nothing)", "tinfoil": "Tinfoil (encrypted to its search server, keeps nothing)",
+                "best": "Perplexity and Kagi (not zero retention)",
                 "off": "off"}
     for p in cfg.profiles.values():
         kind = {"private": "private", "tee": "TEE, not end-to-end encrypted"}.get(
@@ -451,7 +452,7 @@ def _check(args) -> int:
 
 def _log(args) -> int:
     from . import usagelog
-    from .manager import _reply_checks, _reply_of
+    from .manager import _reply_checks, _reply_of, _sent
     path = state_dir() / "requests.log"
     everything = usagelog.read(path)
     checks = _reply_checks(everything)                 # what each TEE reply's check found
@@ -467,10 +468,11 @@ def _log(args) -> int:
             total += cost or 0
             what = f"web search, {r.get('provider', '')}" if r.get("provider") else "web search"
             extra = f" {r['error']}" if r.get("error") else f" {r['reason']}" if r.get("reason") else ""
-            how = "unsent" if r.get("status") == "refused" else "clear "
+            how = {"": "unsent", "tinfoil-search": "sealed"}.get(_sent(r), "clear ")
             print(f"{r.get('t', '')[:19]} {r.get('session', '')} {how} {str(r.get('status', '')):>3} {what:<30} "
                   f"{str(r.get('results', '')) + ' results' if 'results' in r else '':<36} "
-                  f"{f'${cost:.4f}' if cost is not None else '':>9} {r.get('seconds', '')}s{extra}")
+                  f"{f'${cost:.4f}' + ('~' if r.get('cost_estimated') else '') if cost is not None else '':>9} "
+                  f"{r.get('seconds', '')}s{extra}")
             continue
         u = r.get("usage") or {}
         cost = u.get("cost")
@@ -479,7 +481,6 @@ def _log(args) -> int:
             if u else " " * 20
         price = (f"${cost:.4f}{'~' if u.get('cost_estimated') else ''}" if cost is not None else "")
         # by its tier, as the window says it (manager._sent): a request refused here never left this computer
-        from .manager import _sent
         how = {"sealed": "sealed", "tee": "TEE   ", "clear": "clear "}.get(_sent(r), "unsent")
         what = r.get("model", "") + (" (vision)" if r.get("kind") == "vision" else "")
         found = _reply_of(r, checks)

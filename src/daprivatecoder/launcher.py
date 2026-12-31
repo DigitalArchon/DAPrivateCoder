@@ -273,7 +273,7 @@ def session_settings(profile: Profile, env: dict[str, str], given: dict | None =
     out["skipWebFetchPreflight"] = True
     out["disableClaudeAiConnectors"] = True
     permissions = dict(out.get("permissions") or {})
-    # Anthropic's own web search runs on its servers, not through NanoGPT
+    # Anthropic's own web search runs on its servers, not where the profile's goes (search.py)
     deny = list(permissions.get("deny") or [])
     permissions["deny"] = deny + [d for d in ("WebSearch",) if d not in deny]
     if profile.web_search != "off" and asks:
@@ -299,9 +299,10 @@ def _model_ok(profile: Profile, model: str) -> bool:
 
 
 # what DA Private Coder's search server (search.py) needs of the environment Claude Code starts it with:
-# the keyring's bus, the settings and log folders, and the CA store the AppImage's AppRun chose
+# the keyring's bus, the settings and log folders, and the CA store and Tinfoil's verifier (llm/tinfoil_direct.py
+# FOLDER_VARIABLE) the AppImage's AppRun chose, which Claude Code's own environment is without (child_env)
 SEARCH_ENV = ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
-              "PYTHON_KEYRING_BACKEND", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")
+              "PYTHON_KEYRING_BACKEND", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "DAPRIVATECODER_TINFOIL_V3")
 # what the AppImage runtime sets about its own mount: nothing to Claude Code or the programs it runs
 # (another AppImage started from its shell would misread them)
 APPIMAGE_VARS = ("APPIMAGE", "APPDIR", "ARGV0", "OWD", "APPIMAGE_EXTRACT_AND_RUN")
@@ -337,6 +338,9 @@ def search_notice(profile: Profile) -> str:
     if profile.web_search == "zero-retention":
         return ("Web search: Linkup, through NanoGPT. Searches aren't end-to-end encrypted: NanoGPT and Linkup read "
                 "each one, and neither keeps it. Claude Code asks before each search.")
+    if profile.web_search == "tinfoil":
+        return ("Web search: Tinfoil, encrypted to its verified search server, which asks Exa: Exa reads each search, though "
+                "not who asked, and keeps nothing. Claude Code asks before each search.")
     if profile.web_search == "best":
         return ("Web search: Perplexity and Kagi, through NanoGPT. Searches aren't private: NanoGPT and the provider "
                 "read each one, and what the provider keeps is up to its own policy (not zero data retention). "
@@ -622,21 +626,24 @@ def run_for_folder(argv: list[str]):
     run(load(), profile_name, argv)
 
 
-# said when a session starts with its web search left off for want of NanoGPT's key (searching)
-NO_SEARCH_KEY = ("Web search is off in this session: it goes through NanoGPT, and no NanoGPT API key is stored. Add "
-                 "one in DA Private Coder's window (Setup) to search.")
+# said when a session starts with its web search left off for want of the key it is made with (searching)
+NO_SEARCH_KEY = {
+    "nanogpt": "Web search is off in this session: it goes through NanoGPT, and no NanoGPT API key is stored. Add "
+               "one in DA Private Coder's window (Setup) to search.",
+    "tinfoil": "Web search is off in this session: it goes to Tinfoil, and no Tinfoil API key is stored. Add one in "
+               "DA Private Coder's window (Setup) to search. (Signing in to a Tinfoil plan doesn't cover web search.)"}
 
 
 def searching(cfg: Config, profile: Profile) -> Profile:
-    """`profile` as a session starts it: its web search left off when no NanoGPT key is stored, since every search
-    goes through NanoGPT (search.py). A keyring that can't be read now leaves it on: the search says why it can't."""
+    """`profile` as a session starts it: its web search left off when the key it is made with isn't stored: NanoGPT's,
+    or Tinfoil's (providers.search_account). A keyring that can't be read now leaves it on: the search says why it can't."""
     from dataclasses import replace
 
-    from . import creds
+    from . import creds, providers
     if profile.web_search == "off":
         return profile
     try:
-        stored = creds.get_key("nanogpt", cfg.base_url, sending=False)
+        stored = creds.get_key(*providers.search_account(profile.web_search, cfg.base_url), sending=False)
     except creds.KeyringUnavailable:
         return profile
     return profile if stored else replace(profile, web_search="off")
@@ -644,7 +651,7 @@ def searching(cfg: Config, profile: Profile) -> Profile:
 
 def run(cfg: Config, profile_name: str, argv: list[str]):
     """Become Claude Code, on a proxy for `profile_name`. Returns only by raising."""
-    from . import editor, gate
+    from . import editor, gate, providers
     asked = cfg.profile(profile_name)
     profile = searching(cfg, asked)
     wrapped, args = split_wrapper_args(argv)
@@ -674,7 +681,8 @@ def run(cfg: Config, profile_name: str, argv: list[str]):
     proxy = start_proxy(profile, sock, token, cfg.path, editors, began_elsewhere(profile, args, dict(os.environ), os.getcwd()))
     sock.close()                                  # the proxy has it now
     full_args = write_settings(full_args, proxy.pid)
-    notice = search_notice(profile) or (NO_SEARCH_KEY if asked.web_search != profile.web_search else "")
+    notice = search_notice(profile) or (NO_SEARCH_KEY[providers.search_account(asked.web_search, cfg.base_url)[0]]
+                                        if asked.web_search != profile.web_search else "")
     if notice and sys.stderr.isatty():
         print(f"daprivatecoder: {notice}", file=sys.stderr)
     os.execve(binary, [binary, *full_args], child_env(dict(os.environ), env))

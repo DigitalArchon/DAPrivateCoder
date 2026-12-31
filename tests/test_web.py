@@ -436,7 +436,8 @@ def test_setups_own_provider_address_is_saved_by_enter_and_then_put_away():
     """Setup's address of a provider of your own, once saved, stayed with its Save, and a second Save sent no provider
     ("There's no provider called ''"); Enter in the field did nothing (until Nov 2026)."""
     code = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "keyName", "SETUP_KINDS", "needsSetup", "setupWhat",
-                  "searchNeedsNanogpt", "check", "keyControls", "panel", "setupSection") + """
+                  "searchKey", "searchesOnTinfoil", "searchNeedsNanogpt", "tinfoilSearchRow", "check", "keyControls", "panel",
+                  "setupSection") + """
 const h = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, value: (attrs || {}).value, children: children.flat(),
   querySelector: () => ({ append: () => {} }) });
 const S = { drafts: { setupUrl: "https://my.example/v1" }, replacing: "", setupOwn: "custom" };
@@ -462,6 +463,37 @@ const test = async () => {
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == [[{"provider": "custom", "base_url": "https://my.example/v1"}], ["custom set up"],
                                        "", 1]
+
+
+def test_web_search_on_tinfoil_asks_for_its_key_in_setup_and_says_what_is_missing():
+    """Its key is Tinfoil's, whatever the sessions run on: a Tinfoil plan's sign-in isn't one."""
+    code = SETTINGS + KINDS_SHOWN + script("searchesOnTinfoil", "tinfoilSearchRow", "check") + """
+const key = (stored) => ({ stored, ending: stored ? "4b1d" : "" });
+const test = () => {
+  const st = (more, web_search) => state(more, { private: { provider: "tinfoil-plan", web_search } });
+  const seen = (s) => [text(tinfoilSearchRow(s)), cells(modelsSection(s), "web_search")[0]];
+  const drawn = modelsSection(st({ tinfoil_key: key(true) }, "tinfoil"));
+  return [seen(st({ tinfoil_key: key(false) }, "zero-retention")), seen(st({ tinfoil_key: key(false) }, "tinfoil")),
+    seen(st({ tinfoil_key: key(true), key: key(false) }, "tinfoil")), seen(st({ tinfoil_key: key(true), key: key(false) }, "best")),
+    chosen(all(drawn, "select").find((s) => s.attrs["data-key"] === "private.web_search"))];
+};"""
+    elsewhere, missing, there, nano = (r := node(code))[:4]
+    assert elsewhere[0] == "" and "Off until" not in elsewhere[1]
+    assert "signing in to a plan doesn't cover" in missing[0] and missing[1].endswith("Off until Setup has a Tinfoil key")
+    assert "For web search. Ending 4b1d" in there[0] and "Off until" not in there[1]       # NanoGPT's isn't needed for it
+    assert nano[1].endswith("Off until Setup has a NanoGPT key")
+    assert r[4] == [["tinfoil", "Tinfoil (encrypted, keeps nothing)"]]
+
+
+def test_a_helper_that_cant_see_images_is_said_in_the_open():
+    code = SETTINGS + KINDS_SHOWN + """
+const test = () => {
+  S.models = { private: [{ id: "private/a", vision: false, tools: true }, { id: "private/eyes", vision: true, tools: true },
+    { id: "private/unsaid", vision: null, tools: true }] };
+  return ["private/a", "private/eyes", "private/unsaid", ""].map((vision_model) =>
+    /can't see images[.] /.test(text(modelsSection(state({}, { private: { vision_model } })))));
+};"""
+    assert node(code) == [True, False, False, False]
 
 
 def test_models_their_provider_doesnt_list_are_said_rather_than_ready():
@@ -537,7 +569,7 @@ const chosen = (select) => select.children.filter((o) => o.attrs.selected).map((
 # the settings of the three kinds, drawn (modelsSection), over what a test puts in S and the state
 SETTINGS = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "keyName", "serviceOf", "SEALED_KINDS", "kindOn", "chipOf", "onPlan", "providerName",
                   "leadOf", "shortModel", "warningSaid", "readers", "tabs", "panel", "about", "aboutKind", "listSaid", "providersFor", "keyControls",
-                  "ROLES", "CONTEXTS", "asksList", "ROWS", "SEARCH_CHOICES", "LEVELS", "providerCells", "kindSettings", "modelsSection") + TREE + """
+                  "ROLES", "CONTEXTS", "asksList", "ROWS", "SEARCH_CHOICES", "searchKey", "LEVELS", "providerCells", "kindSettings", "modelsSection") + TREE + """
 const modelLabel = (m) => m.id, act = () => Promise.resolve(true), render = () => {}, loadModels = () => {}, inTheClear = () => null;
 """
 

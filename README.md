@@ -72,7 +72,7 @@ Tinfoil's, Chutes', Anthropic's or another provider's.
 2. In **Setup**: paste your NanoGPT key (or use DA Vibe Manager's). Or choose another **Provider**
    there and paste its key alone: Tinfoil runs Private sessions, Chutes TEE ones (its `-TEE`
    models), Anthropic, OpenRouter or a provider of your own Standard ones. Web search goes through
-   NanoGPT, so without a NanoGPT key sessions start with it off.
+   NanoGPT, or to Tinfoil if you choose that, so without that one's key sessions start with it off.
 3. **Start Claude Code**: choose a folder, and open it in a **Terminal**, **VSCodium** or
    **VS Code**. **Private** is the default. Check **Who can read it** before choosing TEE or Standard.
    To type `claude-private` in a terminal yourself, **Install** the terminal commands (optional).
@@ -404,22 +404,33 @@ the editor, or `daprivatecoder claude --profile tee` (or `standard`) in a termin
 ## Web search
 
 Claude Code's own web search runs on Anthropic's servers, so DA Private Coder gives it one of its
-own, through NanoGPT. **No search is end-to-end encrypted**, whichever you choose: NanoGPT and the
-search provider read every query. It needs a NanoGPT API key: without one stored, a session starts
-with web search off, and says so.
+own. **A search company reads every query**, whichever you choose. **Web search**, in **Settings for
+each kind of session**, sets it for each kind:
 
-| Choice | Searches with | What the provider keeps |
-|---|---|---|
-| Keep nothing (the default) | Linkup | Nothing: zero data retention. It finds less, and a failed search isn't retried elsewhere. |
-| Best results | Perplexity to learn things, Kagi to find sites | Up to their own policies: not zero data retention. Better results. |
-| No web search | — | — |
+| Choice | Who reads the query | What they keep | Key |
+|---|---|---|---|
+| Linkup (the default for Private and TEE) | NanoGPT and Linkup | Nothing: zero data retention. It finds less. | NanoGPT |
+| Tinfoil | Exa, which isn't told who asked | Nothing: zero data retention, by Tinfoil's documentation | Tinfoil |
+| Perplexity and Kagi | NanoGPT, and Perplexity (to learn things) or Kagi (to find sites) | Up to their own policies: not zero data retention. The best results. | NanoGPT |
+| Off | — | — | — |
+
+Without that key stored, a session starts with web search off, and says so.
+
+**Tinfoil** is the most private of them. Each query is end-to-end encrypted to Tinfoil's own search
+server, an enclave checked on this computer before anything goes to it, so Tinfoil can't read it
+either: it sees your account, when you searched and what it cost. The enclave takes out what looks
+like personal details, then asks Exa. It needs a Tinfoil **API key**, added in **Setup** once a kind
+of session searches there, whatever your sessions run on: signing in to a Pro or Ultra plan doesn't
+cover searches, though both include API credits each month that a personal key uses. A search costs
+about $0.05, charged even when it fails there. A failed search with Linkup or Tinfoil isn't tried
+anywhere else.
 
 Whatever the choice, Claude Code asks you before each search and shows you the query (an earlier
 "don't ask again" doesn't skip it); a query that names this computer or you (your login, real name,
 host name, home folder, an e-mail, MAC or private IP address) or holds a secret (an API key, a token,
 a private key, a password in an address, a long random string) is refused before it goes, read as the
 search provider reads it, without characters no one can see; and a session makes at most 40
-searches. With Best results, a provider that fails on NanoGPT's side is replaced by Valyu, and if
+searches. With Perplexity and Kagi, a provider that fails on NanoGPT's side is replaced by Valyu, and if
 your NanoGPT account requires zero data retention, by Linkup; the result tells the model which ran.
 Results are untrusted: text in them that looks like instructions to the model is named in the result
 (which you see too), and hidden text is taken out before the model reads them. Nor can they speak

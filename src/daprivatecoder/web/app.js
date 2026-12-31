@@ -299,7 +299,7 @@ function leadOf(st, kind) {
 // a model as a kind's own lists show it: without "private/" or "TEE/" there, where every model is one
 const shortModel = (m, kind) => kind === "private" ? m.replace(/^private\//, "") : kind === "tee" ? m.replace(/^TEE\//i, "") : m;
 const EFFORTS = { low: "Low", medium: "Medium", high: "High", max: "Max" };
-const SEARCHES = { "zero-retention": "Linkup (keeps nothing)", best: "Perplexity and Kagi", off: "off" };
+const SEARCHES = { "zero-retention": "Linkup (keeps nothing)", tinfoil: "Tinfoil (encrypted)", best: "Perplexity and Kagi", off: "off" };
 
 // what a session of `kind` runs, in one line: its provider, its models, its effort and web search
 function kindSummary(st, kind) {
@@ -740,9 +740,24 @@ function setupWhat(provider, kind) {
     + `file and reply.${own ? " Only if your provider needs a key." : ""}`;
 }
 
-// web search goes through NanoGPT whatever the session's provider: without its key, sessions start with it off
+// A web search needs its own key, whatever the session's provider: Tinfoil's for Tinfoil's search, NanoGPT's for the others
+// (providers.py search_account). Without it, sessions start with web search off
+const searchKey = (st, mode) => (mode === "tinfoil" ? st.tinfoil_key : st.key) || { stored: false };
+const searchesOnTinfoil = (st) => Object.values((st.config && st.config.profiles) || {}).some((p) => p.web_search === "tinfoil");
 function searchNeedsNanogpt() {
-  return "Web search goes through NanoGPT, so it needs a NanoGPT API key: without one, sessions start with web search off.";
+  return "Web search goes through NanoGPT, so it needs a NanoGPT API key: without one, sessions start with web search off. "
+    + "(Settings has a search on Tinfoil too, with a Tinfoil key.)";
+}
+// Setup's row for Tinfoil's key, once a kind of session searches there. The key is the one Tinfoil's own sessions use
+function tinfoilSearchRow(st) {
+  if (!searchesOnTinfoil(st)) return null;
+  const k = searchKey(st, "tinfoil");
+  const keys = keyControls("search:tinfoil", k, "tinfoil", "Tinfoil", "The key is stored in your keyring. New sessions can search with Tinfoil.");
+  const row = check(k.stored, "Tinfoil API key", k.stored ? `For web search. Ending ${k.ending}`
+    : k.error || "For web search on Tinfoil, which signing in to a plan doesn't cover. Make one at tinfoil.sh: Pro and Ultra include "
+      + "API credits each month for it.", ...keys.controls);
+  if (keys.extra) row.querySelector(".body").append(keys.extra);
+  return row;
 }
 
 function setupSection(st) {
@@ -755,7 +770,7 @@ function setupSection(st) {
       nano.stored ? `Ending ${k.ending}`
         : k.error || `${searchNeedsNanogpt()} Sessions on NanoGPT need it too.`, ...nano.controls);
     if (nano.extra) keyRow.querySelector(".body").append(nano.extra);
-    return panel("setup", "Setup", keyRow, ...setupRest(st));
+    return panel("setup", "Setup", keyRow, tinfoilSearchRow(st), ...setupRest(st));
   }
   const chosen = st.setup || "nanogpt";
   const pickRow = h("div", { class: "model-row" }, h("label", {}, "Provider"),
@@ -811,7 +826,7 @@ function setupSection(st) {
     if (nano.extra) searchRow.querySelector(".body").append(nano.extra);
     keyRow = searchRow;
   }
-  return panel("setup", "Setup", ...rows, keyRow, ...setupRest(st));
+  return panel("setup", "Setup", ...rows, keyRow, chosen === "tinfoil" ? null : tinfoilSearchRow(st), ...setupRest(st));
 }
 
 // What Setup's provider, once saved, did: the kind it set runs on it, and that kind's list of models is its provider's
@@ -1081,16 +1096,19 @@ const ROWS = [
     + "allows on Pro; set your own if your plan allows more. For the others none is known, so none is kept to. 0: no limit.",
     "All sessions on this computer with the same provider count together. A change holds for running sessions too. Usage shows how "
     + "long a request waited."],
-  ["web_search", "Web search", "Claude Code's built-in search goes through Anthropic, so DA Private Coder replaces it with a search "
-    + "through NanoGPT. Claude Code asks you before each search, and a search that names this computer or contains a secret is "
-    + "blocked. No search is end-to-end encrypted.",
-    "Linkup doesn't store searches (zero data retention), and a search never falls back to another provider. Fewer results. "
-    + "NanoGPT and Linkup can still read each search.",
-    "Perplexity (answers) and Kagi (finding sites) give the best results. Not zero data retention: NanoGPT and the search "
+  ["web_search", "Web search", "Claude Code's built-in search goes through Anthropic, so DA Private Coder replaces it with one of "
+    + "these. Claude Code asks you before each search, and a search that names this computer or contains a secret is "
+    + "blocked. Whichever you choose, a search company reads each search.",
+    "Linkup, through NanoGPT, doesn't store searches (zero data retention), and a search never falls back to another provider. "
+    + "Fewer results. NanoGPT can read each search too.",
+    "Tinfoil: each search is encrypted to Tinfoil's verified search server, so Tinfoil can't read it. The server asks Exa, a search "
+    + "company, which reads the search but isn't told who asked, and keeps nothing (zero data retention). Needs a Tinfoil API key, "
+    + "and costs about $0.05 a search.",
+    "Perplexity (answers) and Kagi (finding sites), through NanoGPT, give the best results. Not zero data retention: NanoGPT and the search "
     + "provider can read each search, and the provider keeps it under its own policy.",
     "With web search off, Claude Code can still fetch a page if you give it the address."],
 ];
-const SEARCH_CHOICES = [["zero-retention", "Linkup (keeps nothing)"], ["best", "Perplexity and Kagi (may keep searches)"], ["off", "Off"]];
+const SEARCH_CHOICES = [["zero-retention", "Linkup (keeps nothing)"], ["tinfoil", "Tinfoil (encrypted, keeps nothing)"], ["best", "Perplexity and Kagi (may keep searches)"], ["off", "Off"]];
 const LEVELS = [["low", "Low (fastest)"], ["medium", "Medium"], ["high", "High (slow)"], ["max", "Max (slowest)"]];
 
 // one kind's settings, by row (ROWS), and `notes`: what is wrong with them, or not private in them, said in the open
@@ -1173,8 +1191,8 @@ function kindSettings(st, tab) {
     limit("requests_per_minute", "a minute", "Requests a minute"));
   cells.web_search = [choice("web_search", "Web search", SEARCH_CHOICES, p.web_search,
     (v) => save({ web_search: v }, "Saved. New sessions search this way.")),
-    // it goes through NanoGPT whatever the session's provider: without its key, sessions start with it off
-    st.key.stored || p.web_search === "off" ? null : h("span", { class: "small warn-text" }, "Off until Setup has a NanoGPT key")];
+    searchKey(st, p.web_search).stored || p.web_search === "off" ? null
+      : h("span", { class: "small warn-text" }, `Off until Setup has a ${p.web_search === "tinfoil" ? "Tinfoil" : "NanoGPT"} key`)];
 
   const smallest = list.filter((m) => [p.model, p.opus_model, p.fast_model].includes(m.id) && m.context)
     .reduce((least, m) => Math.min(least, m.context), Infinity);
@@ -1185,7 +1203,10 @@ function kindSettings(st, tab) {
     smallest < p.context ? h("div", { class: "warnbox" }, `One of these models holds only ${Math.round(smallest / 1000)}K, `
       + "so its requests would fail before Claude Code summarises: choose a smaller Context.") : null,
     p.web_search === "best" && tab === "private" ? h("div", { class: "warnbox" }, h("b", {}, "These searches aren't private. "),
-      "Perplexity and Kagi may keep them. Linkup keeps nothing.") : null].filter(Boolean);
+      "Perplexity and Kagi may keep them. Linkup and Tinfoil's search keep nothing.") : null,
+    // chosen in the settings file, or its provider lists it otherwise now (the proxy doesn't ask it: proxy._describe)
+    list.some((m) => m.id === p.vision_model && m.vision === false) ? h("div", { class: "warnbox" }, h("b", {}, `${shortModel(p.vision_model, tab)} can't see images. `),
+      "Choose another for Images, or a model that can't see them isn't told what they show.") : null].filter(Boolean);
   return cells;
 }
 
@@ -1241,7 +1262,7 @@ function sentChip(r) {
   const [chip, how] = SENT[r.sent] || SENT[""];
   const suite = r.sent === "sealed" && r.sealing ? ` · ${suiteWords(r)}` : "";
   return [chip, how + suite + (r.sent === "sealed" && r.service === "tinfoil" ? " (Tinfoil)" : ""),
-    r.sent === "tee" ? TEE_UNPROVEN : r.sent === "chutes" ? chutesTip() : ""];
+    r.sent === "tee" ? TEE_UNPROVEN : r.sent === "chutes" ? chutesTip() : r.sent === "tinfoil-search" ? SEARCH_SEALED : ""];
 }
 
 // A TEE reply's tooltip, by whether its receipt was read under the attested keys and held (r.reply_receipt:
@@ -1577,7 +1598,11 @@ function verifySection(st) {
 const SENT = {
   sealed: ["private", "sealed"], chutes: ["tee", "sealed (Chutes, partial)"],
   tee: ["warn", "TEE ⚠ not shown to reach the enclave"], clear: ["warn", "clear"], "": ["", "not sent"],
+  "tinfoil-search": ["tee", "sealed to Tinfoil"],
 };
+// a search on Tinfoil (llm/tinfoil_search.py): sealed as far as its enclave, no further
+const SEARCH_SEALED = "End-to-end encrypted to Tinfoil's verified search server, which passes the query to Exa, a search company. Exa reads "
+  + "the query, not who asked, and keeps nothing (zero data retention).";
 // what a request sealed to a Chutes instance was (llm/privacy.py CHUTES_NOTE, in short)
 function chutesTip() {
   return "End-to-end encrypted to one Chutes instance (preliminary), whose Intel TDX attestation, for our nonce, binds the "

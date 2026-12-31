@@ -54,7 +54,7 @@ def test_without_nanogpts_key_a_session_starts_with_web_search_off_and_says_so(r
     off = launcher.searching(cfg, profile)
     assert off.web_search == "off" and launcher.mcp_config(off, None, {}) is None
     assert "WebSearch" in launcher.session_settings(off, {})["permissions"]["deny"]
-    assert "no NanoGPT API key is stored" in launcher.NO_SEARCH_KEY
+    assert "no NanoGPT API key is stored" in launcher.NO_SEARCH_KEY["nanogpt"]
     creds.set_key("sk-nano-123456", "nanogpt", cfg.base_url)
     assert launcher.searching(cfg, profile).web_search == "best"
 

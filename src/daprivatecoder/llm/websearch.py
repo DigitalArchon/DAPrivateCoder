@@ -70,6 +70,9 @@ _ERRORS = {400: "invalid parameters", 401: "API key rejected", 402: "insufficien
 
 
 class SearchError(Exception):
+    sent = True                 # False: known not to have left this computer (llm/tinfoil_search.py)
+    cost: float | None = None   # what it cost all the same
+
     def __init__(self, message: str, code: str = "", status: int = 0):
         super().__init__(message)
         self.code = code        # NanoGPT's error code, e.g. "zero_data_retention"

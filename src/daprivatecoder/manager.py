@@ -67,7 +67,10 @@ def _sent(record: dict) -> str:
         return ""
     kind = record.get("kind")
     if kind == "search":
-        return "" if record.get("status") == "refused" else "clear"
+        if record.get("status") == "refused":
+            return ""
+        # sealed to Tinfoil's search enclave, which passes the query on to Exa (llm/tinfoil_search.py): not "sealed"
+        return "tinfoil-search" if record.get("provider") == "tinfoil" else "clear"
     tier = record.get("tier")
     if record.get("service") == "chutes" and tier == "tee":
         return "chutes"                       # sealed end to end to an attested Chutes instance: partial privacy
@@ -237,6 +240,8 @@ class Manager:
             except creds.KeyringUnavailable:
                 pass
         out["key"] = key
+        # Tinfoil's, which its web search needs whatever the session's provider (search.py)
+        out["tinfoil_key"] = _key_state("tinfoil", providers.TINFOIL_BASE_URL)
         # each session's provider's key, where it isn't NanoGPT's (a server of your own may need none); provider_key
         # is the standard one's, as the window had it before every kind could take another provider
         out["provider_keys"] = {name: _key_state(p.provider, cfg.provider_url(p))
@@ -344,7 +349,7 @@ class Manager:
                          "input": u.get("input", 0) + u.get("cache_read", 0) if u else None,
                          "cached": u.get("cache_read", 0) if u else None, "output": u.get("output", 0) if u else None,
                          "results": r.get("results"),
-                         "cost": cost if isinstance(cost, (int, float)) else None, "estimated": bool(u.get("cost_estimated")),
+                         "cost": cost if isinstance(cost, (int, float)) else None, "estimated": bool(u.get("cost_estimated") or r.get("cost_estimated")),
                          "seconds": r.get("seconds"),
                          # how long it waited here for its turn, and how often its provider refused it for its rate first
                          "waited": r.get("waited") or 0, "refused": r.get("refused") or 0, "error": r.get("error") or r.get("reason") or "",
