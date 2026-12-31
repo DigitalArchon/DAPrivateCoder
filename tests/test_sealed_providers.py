@@ -405,6 +405,36 @@ async def test_auto_modes_checks_and_the_effort_hold_on_tinfoil_chutes_and_openr
     assert not (plain.calls if way == "sealed" else fake.calls)
 
 
+@pytest.mark.parametrize("fails, shown", [("pin", ""), ("ConnectError", ""), ("ReadError", "sealed")])
+async def test_one_the_tls_pin_stopped_isnt_shown_as_sent(tmp_path, monkeypatch, fails, shown):
+    """Marked as it is handed to the transport, which makes the connection first: Usage said it had gone, sealed, when
+    the server there wasn't the attested one and got nothing (until Dec 2026)."""
+    from daprivatecoder.llm import private_mode
+    from daprivatecoder.manager import _sent
+    from daprivatecoder.usagelog import UsageLog, read
+    from test_tinfoil_direct import FakeEnclave, record
+
+    class Connects(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            if fails != "pin":
+                raise getattr(httpx, fails)("down")
+            await request.extensions["trace"]("connection.start_tls.complete", {})      # no certificate: not the attested one
+            pytest.fail("written all the same")
+
+    async def known():
+        return None
+    monkeypatch.setattr(private_mode, "sealing_transport", lambda key, route: Connects())
+    p, _ = make(ON_TINFOIL, provider_url=TINFOIL, provider_caps=TINFOIL_CAPS, provider_key=lambda: "tk-test",
+                log=UsageLog(tmp_path / "log", "s1"))
+    state = p._tinfoil()
+    state.enclave._verifier = lambda *_: record(FakeEnclave())
+    state.listing.known = known
+    assert (await call(p, "POST", "/v1/messages", message("glm-5-3"))).status_code == 502
+    [line] = [r for r in read(tmp_path / "log") if r["kind"] == "request"]
+    assert _sent(line) == shown and line["sealed"] is bool(shown)
+    await p.aclose()
+
+
 @pytest.mark.parametrize("provider, url, kind, model", [
     ("tinfoil", providers.TINFOIL_BASE_URL, "private", "glm-5-3"), ("chutes", "https://llm.chutes.ai/v1", "tee", "x/y-TEE")])
 async def test_a_request_that_failed_before_it_was_sent_isnt_shown_as_sent(tmp_path, provider, url, kind, model):

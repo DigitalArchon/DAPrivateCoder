@@ -360,9 +360,81 @@ async def test_a_model_newer_than_the_list_kept_is_looked_up_again_before_its_im
         assert (await call(p, "POST", "/v1/messages", picture("private/unheard-of"))).status_code == 200
     assert len(reads) == 2 and not got_the_image(fake)
     monkeypatch.setattr(proxy_mod, "CAPS_KEPT_SECONDS", 0)
-    listed = None                                                                # it can't be read: the one kept stands
-    assert (await call(p, "POST", "/v1/messages", picture("private/unheard-of"))).status_code == 200
+    # it can't be read: whether the model sees isn't known, so its image goes to no one, and Claude Code asks again. Until
+    # Dec 2026 the helper was given it, as for one that can't see
+    kept, listed = listed, None
+    described, went = len(fake.described), len(fake.calls)
+    for _ in range(2):
+        r = await call(p, "POST", "/v1/messages", picture("private/unheard-of"))
+        assert r.status_code == 503 and "isn't known whether private/unheard-of sees images" in r.text
+        assert "x-should-retry" not in r.headers
+    assert (len(fake.described), len(fake.calls), len(reads)) == (described, went, 3)       # tried again a little later
+    # one in the list kept is as it says
     assert (await call(p, "POST", "/v1/messages", picture("private/newer"))).status_code == 200 and got_the_image(fake)
+    listed = kept
+    monkeypatch.setattr(proxy_mod, "CAPS_RETRY_SECONDS", 0)
+    assert (await call(p, "POST", "/v1/messages", picture("private/unheard-of"))).status_code == 200
+    assert len(reads) == 4 and not got_the_image(fake)
+
+
+@pytest.mark.parametrize("error, shown", [(httpx.ConnectError("refused"), ""), (httpx.ConnectTimeout("late"), ""),
+                                          (httpx.RemoteProtocolError("gone"), "clear"), (httpx.ReadTimeout("late"), "clear")])
+async def test_a_request_passed_on_that_broke_off_is_logged_as_what_it_was(tmp_path, error, shown):
+    """One the provider had, and never answered, was logged as a line of a request that hadn't left (until Dec 2026)."""
+    from daprivatecoder.manager import _sent
+
+    def breaks(request):
+        raise error
+    p, _ = make(NANO, handler=breaks, log=UsageLog(tmp_path / "log", "s1"))
+    r = await call(p, "POST", "/v1/messages", message("anthropic/claude-opus-5.5"))
+    assert r.status_code == 502 and "x-should-retry" not in r.headers
+    [line] = [x for x in read(tmp_path / "log") if x["kind"] == "request"]
+    assert _sent(line) == shown and "Could not reach" in line["error"]
+
+
+@pytest.mark.parametrize("model", ["anthropic/claude-opus-5.5", "z-ai/glm-5.3", "private/glm-5-3"])
+@pytest.mark.parametrize("begun", [False, True])
+async def test_a_key_the_provider_quotes_is_in_neither_the_answer_nor_the_log(tmp_path, model, begun):
+    """A refusal that says which key it refused went to Claude Code, and into the log, as it came (until Dec 2026)."""
+    from daprivatecoder.llm.secure_http import ProviderError
+    key = "sk-nano-secret-1234567"
+    words = f"Incorrect API key provided: {key}"
+
+    class Quotes(FakePrivate):
+        def stream(self, *args, **kwargs):
+            async def go():
+                if begun:
+                    yield "open", None
+                    yield "text", "It "
+                raise ProviderError(words, status_code=None if begun else 401)
+            return go()
+    p, _ = make(NANO, fake=Quotes(), key=key, log=UsageLog(tmp_path / "log", "s1"),
+                handler=lambda request: httpx.Response(401, json={"error": {"message": words}}))
+    r = await call(p, "POST", "/v1/messages", message(model))
+    logged = (tmp_path / "log").read_text()
+    assert "Incorrect API key provided: [your API key]" in r.text and key not in r.text
+    assert "Incorrect API key provided: [your API key]" in logged and key not in logged
+
+
+@pytest.mark.parametrize("errors, left", [(("ConnectError", "ConnectError"), 0), (("ReadError", "ConnectError"), 1)])
+async def test_a_plain_request_is_marked_as_sent_only_where_it_left(monkeypatch, errors, left):
+    """The SDK asks once more by itself, through httpx2: each try marked, and only one with no connection taken back."""
+    import httpx2
+
+    from daprivatecoder.llm import client as client_mod
+    tries, real = list(errors), client_mod.sdk_http_client
+
+    def fails(request):
+        raise getattr(httpx2, tries.pop(0))("down")
+    monkeypatch.setattr(client_mod, "sdk_http_client", lambda url: real(url, transport=httpx2.MockTransport(fails)))
+    handed: list = []
+    noting = proxy_mod._handed.set(handed)
+    try:
+        with pytest.raises(Exception, match="(?i)connection|down"):
+            await proxy_mod.plain_chat(BASE, "sk-x").complete("some/model", [{"role": "user", "content": "hi"}])
+    finally:
+        proxy_mod._handed.reset(noting)
+    assert not tries and len(handed) == left
 
 
 async def test_a_helper_that_cant_see_is_asked_to_describe_nothing(tmp_path):

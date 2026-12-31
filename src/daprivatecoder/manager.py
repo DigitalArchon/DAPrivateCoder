@@ -510,24 +510,37 @@ class Manager:
             self._proxy_lock.release()
 
     async def _proxy_step(self, name: str, work) -> None:
-        until = time.monotonic() + PROXY_WAIT_SECONDS
-        while self._step_stop is not None or not self._proxy_lock.acquire(blocking=False):
-            if self._step_stop is not None or time.monotonic() >= until:
-                raise UserError(PROXY_BUSY)
-            await asyncio.sleep(0.05)
-        try:
-            await self._set_up_proxy(name, work)
-        finally:
-            self._proxy_lock.release()
-        await in_thread(self.proxy_follow)
-
-    async def _set_up_proxy(self, name: str, work) -> None:
-        """Do `work` (blocking, on a thread; given the event that ends it) as the one step of the proxy's setting up
-        under way. proxy_cancel, or the call given up (the window closing), ends it at once: the thread it leaves ends
-        on its own."""
+        """Do `work` (_set_up_proxy) as the one step of the proxy's setting up under way: from here on, while it waits
+        for the window's own look at the proxy too, so that a Cancel then ends it before it has begun (until Dec 2026
+        that one was lost, and the download or the sign-in started all the same)."""
+        if self._step_stop is not None:
+            raise UserError(PROXY_BUSY)
         stop = self._step_stop = threading.Event()
         stopped = self._step_stopped = asyncio.Event()
         self._step = {"step": name, "got": 0, "page": ""}
+        try:
+            until = time.monotonic() + PROXY_WAIT_SECONDS
+            while not self._proxy_lock.acquire(blocking=False):
+                if stop.is_set():
+                    raise UserError(tinfoil_helper.STOPPED)
+                if time.monotonic() >= until:
+                    raise UserError(PROXY_BUSY)
+                await asyncio.sleep(0.05)
+            try:
+                if stop.is_set():
+                    raise UserError(tinfoil_helper.STOPPED)
+                await self._set_up_proxy(work, stop, stopped)
+            finally:
+                self._proxy_lock.release()
+        finally:
+            stop.set()
+            self._step_stop = self._step_stopped = None
+            self._step = {"step": "", "got": 0, "page": ""}
+        await in_thread(self.proxy_follow)
+
+    async def _set_up_proxy(self, work, stop: threading.Event, stopped: asyncio.Event) -> None:
+        """`work` (blocking, on a thread; given the event that ends it) until it is done. proxy_cancel (`stopped`), or the
+        call given up (the window closing), ends it at once: the thread it leaves ends on its own."""
         task = asyncio.ensure_future(in_thread(work, stop))
         waiting = asyncio.ensure_future(stopped.wait())
         try:
@@ -542,8 +555,6 @@ class Manager:
             waiting.cancel()
             # read whenever it ends, so that nothing is said of it later
             task.add_done_callback(lambda t: t.cancelled() or t.exception())
-            self._step_stop = self._step_stopped = None
-            self._step = {"step": "", "got": 0, "page": ""}
 
     def _step_told(self, stop: threading.Event, **what) -> None:
         """How far the step that `stop` ends is, told by its thread: nothing once it is over."""
@@ -561,7 +572,7 @@ class Manager:
             stop, page=lambda url: self._step_told(stop, page=url)))
 
     def proxy_cancel(self) -> None:
-        """End the download or the sign-in under way (on the server's loop)."""
+        """End the download or the sign-in under way, or about to be (on the server's loop)."""
         if self._step_stop is not None:
             self._step_stop.set()
             self._step_stopped.set()

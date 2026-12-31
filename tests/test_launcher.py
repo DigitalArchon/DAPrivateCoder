@@ -256,13 +256,36 @@ def test_nothing_is_sent_while_da_private_coder_is_closed(tmp_path):
     assert terminal.returncode != 0 and "DA Private Coder isn't open" in terminal.stderr
 
 
+@pytest.mark.parametrize("since", ["best", "off"])
+def test_a_session_searches_with_what_it_was_told_whatever_the_settings_say_by_then(tmp_path, monkeypatch, since):
+    """Claude Code starts the search server after the session has said what it searches with, and again when it breaks:
+    it read the settings then, so a session told "Tinfoil" searched through NanoGPT (until Dec 2026)."""
+    from dataclasses import replace
+
+    from daprivatecoder import cli, config, leaving, search
+    from daprivatecoder.launcher import mcp_config
+    ran = []
+    monkeypatch.setattr(search, "serve_stdio", lambda server: server)
+    monkeypatch.setattr(leaving, "run", lambda server: ran.append((server.mode, server.account)))
+    cfg = config.load()
+    told = replace(cfg.profile("private"), web_search="tinfoil")
+    args = mcp_config(told, None, {})["mcpServers"]["daprivatecoder"]["args"]
+    changed = replace(cfg, profiles={**cfg.profiles, "private": replace(told, web_search=since)})
+    monkeypatch.setattr(config, "load", lambda path=None: changed)
+    assert cli.main(args[args.index("search-server"):]) == 0
+    assert ran == [("tinfoil", "tinfoil")]
+    cli.main(["search-server", "--profile", "private"])                  # started by hand: as the settings say
+    assert ran[1][0] == since
+
+
 def test_the_search_server_comes_first_with_what_it_needs(tmp_path):
     from daprivatecoder.launcher import mcp_config, search_notice
     base = {"XDG_STATE_HOME": "/s", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus", "SECRET": "x"}
     mcp = mcp_config(PRIVATE_SEARCH, tmp_path / "c.toml", base)
     server = mcp["mcpServers"]["daprivatecoder"]
     assert server["command"] == sys.executable and server["type"] == "stdio"
-    assert server["args"] == ["-I", "-m", "daprivatecoder", "search-server", "--profile", "private", "--config", str(tmp_path / "c.toml")]
+    assert server["args"] == ["-I", "-m", "daprivatecoder", "search-server", "--profile", "private",
+                              "--search", "zero-retention", "--config", str(tmp_path / "c.toml")]
     assert server["env"] == {"XDG_STATE_HOME": "/s", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus"}
     args = claude_args(PRIVATE_SEARCH, claude_env(PRIVATE_SEARCH, 1, "t"), ["fix the build"], mcp)
     assert args[0] == "--mcp-config" and args[2] == "--settings" and args[4:] == ["fix the build"]

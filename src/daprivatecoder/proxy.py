@@ -484,7 +484,7 @@ async def _allowed():
         await check()
 
 
-async def _dispatch(_request=None):
+async def _dispatch():
     """Right before handing off the body, even on a retry inside a provider SDK."""
     await _allowed()
     handed = _handed.get()
@@ -492,14 +492,40 @@ async def _dispatch(_request=None):
         handed.append(True)
 
 
+# errors that say a connection was never made, or (Tinfoil's TLS pin) not with the attested server: nothing of the request
+# was written on one. By name, for httpx's and httpx2's (an SDK's) alike
+_NEVER_LEFT = frozenset({"ConnectError", "ConnectTimeout", "PoolTimeout", "ProxyError", "TlsPinMismatch"})
+
+
+def _never_left(error: BaseException) -> bool:
+    return any(type(e).__name__ in _NEVER_LEFT for e in (error, error.__cause__))
+
+
+def _take_back(error: BaseException) -> None:
+    """The mark _dispatch made, taken back when `error` says the body it was made for never left this computer: the
+    window's Usage said it had been sent, sealed, when the TLS pin had stopped it (until Dec 2026). What an earlier try
+    left stands."""
+    handed = _handed.get()
+    if handed and _never_left(error):
+        handed.pop()
+
+
 class _CheckedTransport(httpx.AsyncBaseTransport):
-    def __init__(self, key, route):
-        from .llm.private_mode import sealing_transport
-        self.inner = sealing_transport(key, route)
+    """The sealing transport for `key` (`make`'s, or llm/private_mode.py's), each request asked about right before it is
+    handed on (_dispatch)."""
+
+    def __init__(self, key, route, make=None):
+        if make is None:
+            from .llm.private_mode import sealing_transport as make
+        self.inner = make(key, route)
 
     async def handle_async_request(self, request):
         await _dispatch()
-        return await self.inner.handle_async_request(request)
+        try:
+            return await self.inner.handle_async_request(request)
+        except Exception as e:
+            _take_back(e)
+            raise
 
     async def aclose(self):
         await self.inner.aclose()
@@ -549,10 +575,8 @@ def tinfoil_client(base_url: str, key: str, state) -> object:
 def tinfoil_plan_client(state) -> object:
     """Tinfoil on a Pro or Ultra plan (llm/tinfoil_plan.py): sealed here as Tinfoil direct's, carried by Tinfoil's own
     proxy, which adds the sign-in. No key is read or sent."""
-    from .llm.tinfoil_plan import TinfoilPlanClient
-    client = TinfoilPlanClient(state)
-    client.before_send = _dispatch
-    return client
+    from .llm.tinfoil_plan import SealedToHelper, TinfoilPlanClient
+    return TinfoilPlanClient(state, transport_factory=lambda key, route: _CheckedTransport(key, route, SealedToHelper))
 
 
 def chutes_client(base_url: str, key: str, key_origin: str, state, on_attested, client=None) -> object:
@@ -562,8 +586,12 @@ def chutes_client(base_url: str, key: str, key_origin: str, state, on_attested, 
     class CheckedChutes(ChutesE2EEClient):
         async def _invoke(self, *args, **kwargs):
             await _dispatch()
-            async for event in super()._invoke(*args, **kwargs):
-                yield event
+            try:
+                async for event in super()._invoke(*args, **kwargs):
+                    yield event
+            except Exception as e:
+                _take_back(e)
+                raise
 
     return CheckedChutes(base_url, key, key_origin=key_origin, state=state, on_attested=on_attested, client=client)
 
@@ -571,7 +599,16 @@ def chutes_client(base_url: str, key: str, key_origin: str, state, on_attested, 
 def plain_chat(base_url, key):
     from .llm.client import sdk_http_client
     http = sdk_http_client(base_url)
-    http.event_hooks["request"].append(_dispatch)
+    send = http.send
+
+    async def checked(*args, **kwargs):
+        await _dispatch()
+        try:
+            return await send(*args, **kwargs)
+        except Exception as e:
+            _take_back(e)
+            raise
+    http.send = checked
     return LLMClient(base_url, key, http_client=http)
 
 
@@ -838,6 +875,7 @@ class Proxy:
         self._given_key = provider_key is not None             # given (tests): it is the key wherever it goes
         self._provider_key = provider_key or (self._key if self.provider == "nanogpt"
                                               else lambda: creds.get_key(self.provider, self.provider_url))
+        self._keys: set[str] = set()                           # each key read: in nothing said or logged (_unkeyed)
         self._plain_client = plain_client or plain_chat
         # the service its address is (providers.service_at): "tinfoil", "chutes", or "": what seals what (privacy_of)
         self.service = providers_mod.service_at(self.provider_url)
@@ -1040,6 +1078,8 @@ class Proxy:
         if problem:
             raise Refused(403, problem)
         if key or providers_mod.get(provider).key_optional:  # a server of your own may need none
+            if key and len(key) >= 8:                        # a stand-in ("x") for a server that takes any is no secret
+                self._keys.add(key)
             return key
         if provider == "nanogpt":
             raise Refused(403, "No NanoGPT API key is stored. Run `daprivatecoder key set` in a terminal, then try again.")
@@ -1170,31 +1210,37 @@ class Proxy:
         the vision helper. Without its provider's list it isn't known, and a model that sees mustn't be
         given descriptions, nor one that doesn't images: Claude Code is told to ask again. A provider
         that lists nothing of what its models do: described. A model the list doesn't have may be newer than
-        the list, read as the session began: it is read again before the model is taken for one that can't see."""
+        the list, read as the session began: it is read again before the model is taken for one that can't see, and when
+        it can't be, that isn't known either."""
         provider = self._provider_of(model)
         caps = await self.capabilities(provider)
         if caps is None:
             return False
+        sees = capabilities.vision(caps, model) if caps else None
+        if caps and sees is None:
+            caps = await self._listed_again(provider)
+            sees = capabilities.vision(caps, model) if caps else None
         if not caps:
-            raise Refused(503, f"{NAMES[self._provider_of(model)]}'s list of models couldn't be read, so it isn't known "
+            raise Refused(503, f"{NAMES[provider]}'s list of models couldn't be read, so it isn't known "
                                f"whether {model} sees images: nothing was sent. Claude Code asks again.", "api_error",
                           retry=True)
-        sees = capabilities.vision(caps, model)
-        if sees is None:
-            sees = capabilities.vision(await self._listed_again(provider), model)
         return bool(sees)
 
     async def _listed_again(self, provider: str) -> dict:
-        """The provider's list, read again if the one kept is CAPS_KEPT_SECONDS old; the one kept when it can't be."""
+        """The provider's list, read again if the one kept is CAPS_KEPT_SECONDS old; {} when it is and can't be read now
+        (tried again CAPS_RETRY_SECONDS later). The old one is still kept, for the models it has."""
         async with self._caps_lock:
             if time.monotonic() - self._caps_at.get(provider, 0.0) >= CAPS_KEPT_SECONDS:
-                self._caps_at[provider] = time.monotonic()
+                if time.monotonic() - self._caps_failed.get(provider, -CAPS_RETRY_SECONDS) < CAPS_RETRY_SECONDS:
+                    return {}
                 try:
                     caps = await asyncio.wait_for(self._caps_loaders[provider](), CAPS_SECONDS)
-                except Exception:  # noqa: BLE001 - the list kept, then
+                except Exception:  # noqa: BLE001 - not known now
                     caps = None
-                if caps:
-                    self._caps[provider] = caps
+                if not caps:
+                    self._caps_failed[provider] = time.monotonic()
+                    return {}
+                self._caps[provider], self._caps_at[provider] = caps, time.monotonic()
             return self._caps.get(provider) or {}
 
     def _service_field(self, model: str) -> dict:
@@ -1203,9 +1249,16 @@ class Proxy:
         service = self.privacy(model).service
         return {"service": service} if service in (privacy.TINFOIL, privacy.CHUTES) else {}
 
+    def _unkeyed(self, text: str) -> str:
+        """`text` without the API keys this session has read: a provider's words about a failure go to Claude Code and the
+        log, and may quote the key they were given (until Dec 2026 they were passed on as they came)."""
+        for key in self._keys:
+            text = text.replace(key, "[your API key]")
+        return text
+
     def _record(self, kind: str, **fields) -> None:
         if self.log is not None:
-            self.log.write(kind, **fields)
+            self.log.write(kind, **{k: self._unkeyed(v) if isinstance(v, str) else v for k, v in fields.items()})
 
     def _router_route(self) -> dict:
         if self.spec.signs_in:
@@ -1480,7 +1533,7 @@ class Proxy:
                     raise
                 text = await asked(with_effort({}, instead))
         except Exception as e:
-            self._record("vision", model=model, tier=tier, status=502, error=shown_error(e)[:300],
+            self._record("vision", model=model, tier=tier, status=502, error=self._unkeyed(shown_error(e))[:300],
                          dispatched=bool(handed), **self._service_field(model))
             raise
         usage = getattr(client, "last_usage", None)
@@ -1510,7 +1563,7 @@ class Proxy:
             try:
                 await self.enclave.current()
             except Exception as e:  # noqa: BLE001 - the first request attests again, and says why it can't
-                self._record("attested", error=str(e)[:300])
+                self._record("attested", error=self._unkeyed(str(e))[:300])
         if self.privacy(self.profile.model).service == privacy.NANOGPT_TEE:
             try:
                 await self._attest_tee(self.profile.model)
@@ -1521,7 +1574,7 @@ class Proxy:
                 await self._tinfoil().enclave.current()     # keyless: its V3 document, checked here
             except Exception as e:  # noqa: BLE001 - the first request attests again, and says why it can't
                 if not self.spec.signs_in:  # PlanEnclave reports every attempted check, including later failures
-                    self._record("attested", **self._router_route(), error=str(e)[:300])
+                    self._record("attested", **self._router_route(), error=self._unkeyed(str(e))[:300])
         for provider in self._caps_loaders:
             await self.capabilities(provider)
 
@@ -1584,15 +1637,15 @@ class Proxy:
             except Refused as e:
                 if not e.logged:              # refused here, before anything was sent: a line of its own
                     self._record("request", path=path, model=asked, status=e.status, error=str(e))
-                return self._error(e)
+                return self._error(e, self._unkeyed(str(e)))
 
         return Starlette(routes=[Route("/{path:path}", handle, methods=["GET", "POST", "HEAD"])])
 
     @staticmethod
-    def _error(e: Refused):
+    def _error(e: Refused, said: str = ""):
         from starlette.responses import JSONResponse
         # an address in it never with its password (an error from the network can quote one)
-        return JSONResponse({"type": "error", "error": {"type": e.kind, "message": scrubbed(str(e))}},
+        return JSONResponse({"type": "error", "error": {"type": e.kind, "message": scrubbed(said or str(e))}},
                             status_code=e.status,
                             headers={} if e.retry else {"x-should-retry": "false"})
 
@@ -1708,7 +1761,7 @@ class Proxy:
                 if turn is not None and refused is not None and turn.again(*refused):
                     continue
                 refusal = upstream_refusal(model, e, self._provider_of(model))
-                await done({}, refusal.status, error=str(e)[:300])
+                await done({}, refusal.status, error=self._unkeyed(str(e))[:300])
                 refusal.logged = True
                 raise refusal from e
 
@@ -1721,7 +1774,7 @@ class Proxy:
                 refusal = Refused(403 if not e.retry else 502, str(e), "permission_error" if not e.retry else "api_error",
                                   retry=e.retry) if isinstance(e, ReplyStopped) \
                     else upstream_refusal(model, e, self._provider_of(model), answering=True)
-                await done(stats, refusal.status, error=str(e)[:300])
+                await done(stats, refusal.status, error=self._unkeyed(str(e))[:300])
                 refusal.logged = True
                 raise refusal from e
             await done(stats, 200)
@@ -1742,7 +1795,7 @@ class Proxy:
                             yield stream_stopped(why, watch.retry)
                             break
                         n += len(chunk)
-                        yield chunk
+                        yield self._unkeyed(chunk.decode()).encode() if stats.get("error") else chunk
             finally:
                 await done(stats, 502 if stats.get("error") else 200, bytes_in=n,
                            **({"error": stats["error"][:300]} if stats.get("error") else {}))
@@ -1824,8 +1877,14 @@ class Proxy:
                 await self._before_send(model)
                 resp = await client.send(client.build_request(request.method, url, content=body, headers=headers), stream=True)
             except httpx.HTTPError as e:
-                raise Refused(502, f"Could not reach {name}: {e}", "api_error", retry=True) from e
-            raw = (await resp.aread())[:8000] if resp.status_code >= 400 else b""
+                refusal = Refused(502, f"Could not reach {name}: {e}", "api_error", retry=True)
+                if not _never_left(e):
+                    # it broke off after the request had gone, or some of it: logged as sent, which it was not until Dec 2026
+                    self._record("request", **rec, **waited_field(turn), status=502, error=self._unkeyed(str(refusal))[:300],
+                                 seconds=round(time.monotonic() - started, 2))
+                    refusal.logged = True
+                raise refusal from e
+            raw = self._unkeyed((await resp.aread()).decode(errors="replace")).encode()[:8000] if resp.status_code >= 400 else b""
             if resp.status_code == 429 and turn is not None and turn.again(raw.decode(errors="replace"), resp.headers.get("retry-after")):
                 await resp.aclose()
                 continue

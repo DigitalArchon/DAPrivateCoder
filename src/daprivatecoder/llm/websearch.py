@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import html
 import re
+from typing import Callable
 from urllib.parse import urlsplit
 
 import httpx
 
-from ..netpolicy import InsecureURL, check_url, shown
+from ..netpolicy import InsecureURL, check_url, scrubbed, shown
 from .client import reading_options
 from .secure_http import ProviderError, loads
 
@@ -65,18 +66,65 @@ def clean_date(value) -> str:
     return value if isinstance(value, str) and _DAY.fullmatch(value) else ""
 TIMEOUT = 60
 
-_ERRORS = {400: "invalid parameters", 401: "API key rejected", 402: "insufficient NanoGPT balance",
+# What a refusal is said to be: by its HTTP status alone, in these words, and so is every other failure of a search, here and
+# in llm/tinfoil_search.py. Never the provider's own words, which may repeat the query or the key it was given: a SearchError
+# goes into the log and to the model (search.py), and neither is to hold them (until Dec 2026 they were quoted).
+_ERRORS = {400: "it didn't take the search as asked", 401: "API key rejected", 402: "insufficient NanoGPT balance",
            429: "rate limited", 503: "search provider unavailable", 504: "search failed or timed out"}
+_ZDR_REFUSED = "zero_data_retention"        # the one error code of NanoGPT's that is acted on (search.py)
 
 
 class SearchError(Exception):
-    sent = True                 # False: known not to have left this computer (llm/tinfoil_search.py)
+    sent = True                 # False: known not to have left this computer
     cost: float | None = None   # what it cost all the same
 
     def __init__(self, message: str, code: str = "", status: int = 0):
         super().__init__(message)
         self.code = code        # NanoGPT's error code, e.g. "zero_data_retention"
         self.status = status    # HTTP status; 0 when NanoGPT couldn't be reached
+
+
+class NotAllowed(SearchError):
+    """The session may send nothing now (gate.py): asked again as a search was about to go, and nothing of it went."""
+    sent = False
+
+
+MaySend = Callable[[], str]     # why nothing may be sent now ("": it may)
+
+
+def ask_leave(may_send: MaySend | None) -> None:
+    why = may_send() if may_send is not None else ""
+    if why:
+        raise NotAllowed(why)
+
+
+def asking(may_send: MaySend | None, then=None):
+    """An httpcore `trace` that asks `may_send` once the connection is made, as a request's headers are about to be written
+    on it: a connection may take seconds to make, and DA Private Coder be closed meanwhile. `then`: a trace of its own to
+    call first (Tinfoil's TLS pin)."""
+    async def trace(event: str, info: dict) -> None:
+        if then is not None:
+            await then(event, info)
+        if event.endswith(".send_request_headers.started"):
+            ask_leave(may_send)
+    return trace
+
+
+NEVER_WRITTEN = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError)
+
+
+def broken(error: Exception) -> str:
+    """What went wrong on the way to a server, in our own words: httpx's can quote what the server wrote ("illegal status
+    line: …"). A connection that was never made had nothing from it."""
+    if isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+        return "no connection to it was made in time"
+    if isinstance(error, httpx.ProxyError):
+        return "this computer's proxy didn't make the connection"
+    if isinstance(error, httpx.ConnectError):
+        return scrubbed(str(error))[:200] or "no connection to it was made"
+    if isinstance(error, httpx.TimeoutException):
+        return "it didn't answer in time"
+    return f"the connection broke off, or what came over it couldn't be read ({type(error).__name__})"
 
 
 def is_nanogpt(base_url: str) -> bool:
@@ -92,11 +140,12 @@ def search_url(base_url: str) -> str:
 
 async def web_search(base_url: str, api_key: str, query: str, provider: str = "perplexity",
                      http: httpx.AsyncClient | None = None, sites: list[str] | None = None,
-                     after: str = "", before: str = "") -> dict:
+                     after: str = "", before: str = "", may_send: MaySend | None = None) -> dict:
     """{"results": [...], "provider": str, "cost": float | None, "dates_dropped": bool}. `sites`
     limits the search to those domains (Kagi, Valyu and Linkup keep to them, Perplexity mostly,
     Brave not at all); `after`/`before` (YYYY-MM-DD) to pages from that window, where the provider
-    allows it (not Kagi: then the search runs without them and dates_dropped says so)."""
+    allows it (not Kagi: then the search runs without them and dates_dropped says so). `may_send` is asked as it is about
+    to go: NotAllowed when it says why not."""
     try:
         check_url(base_url, "The provider's base URL")      # the key goes with the search
     except InsecureURL as e:
@@ -114,24 +163,26 @@ async def web_search(base_url: str, api_key: str, query: str, provider: str = "p
             body["toDate"] = before
     client = http or httpx.AsyncClient(timeout=TIMEOUT, **reading_options(base_url))
     try:
-        r = await client.post(search_url(base_url), json=body, headers={"Authorization": f"Bearer {api_key}"})
+        ask_leave(may_send)
+        r = await client.post(search_url(base_url), json=body, headers={"Authorization": f"Bearer {api_key}"},
+                              extensions={"trace": asking(may_send)})
     except (httpx.HTTPError, ProviderError) as e:     # or an answer that isn't read (secure_http.capped_body):
         # until Nov 2026 that one went past the tool's own "The search failed" as a protocol error
         # the address as it may be said: the tool's reply goes to the model, and a password written into
         # NanoGPT's address is kept in the keyring alone (as DA Vibe Manager's 414a0dc)
-        raise SearchError(f"could not reach {shown(search_url(base_url))}: {e}") from e
+        where, sent = shown(search_url(base_url)), not isinstance(e, NEVER_WRITTEN)
+        error = SearchError(f"{where} was asked, but {broken(e)}" if sent else f"could not reach {where}: {broken(e)}")
+        error.sent = sent
+        raise error from e
     finally:
         if http is None:
             await client.aclose()
     if r.status_code != 200:
-        detail, code = _ERRORS.get(r.status_code, r.reason_phrase), ""
+        detail, code = _ERRORS.get(r.status_code, "it couldn't answer"), ""
         try:
-            err = loads(r.content).get("error")
-            msg = err.get("message") if isinstance(err, dict) else err
-            code = str(err.get("code") or "") if isinstance(err, dict) else ""
-            if msg:
-                detail += f": {msg}"
-        except (ValueError, AttributeError):
+            if loads(r.content)["error"]["code"] == _ZDR_REFUSED:
+                detail, code = "your NanoGPT account allows only providers that keep nothing", _ZDR_REFUSED
+        except (ValueError, LookupError, TypeError):
             pass
         raise SearchError(f"{provider} search failed ({r.status_code} {detail})", code, r.status_code)
     try:

@@ -74,7 +74,7 @@ class _ThroughHelper(httpx.BaseTransport):
         self._inner.close()
 
 
-class _SealedToHelper(httpx.AsyncBaseTransport):
+class SealedToHelper(httpx.AsyncBaseTransport):
     """The sealing transport, for the hop to the proxy: http on this computer, so without the direct path's TLS pin
     (the request's `trace`), and never through a proxy of the environment's."""
 
@@ -225,6 +225,15 @@ def in_words(error: PrivateModeError) -> PrivateModeError:
     return error
 
 
+def _restarted() -> Exception:
+    """What _ForRun refuses a request with: a KeyConfigMismatchError, for TinfoilDirectClient.stream to seal it anew,
+    `restarted` to tell it from one the router itself refused."""
+    from ehbp import KeyConfigMismatchError
+    error = KeyConfigMismatchError("Tinfoil's proxy was started again")
+    error.restarted = True
+    return error
+
+
 class _ForRun(httpx.AsyncBaseTransport):
     """Hands a request only to the run of the proxy whose router was verified for it. Another by now: the router is
     verified again and the request sealed to it anew, once, as after a refused seal (TinfoilDirectClient.stream)."""
@@ -235,10 +244,7 @@ class _ForRun(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         if not await self.client.enclave.holds(self.run, self.verified) \
                 or request.url != httpx.URL(self.run.url + "/v1/chat/completions"):
-            from ehbp import KeyConfigMismatchError
-            raise KeyConfigMismatchError("Tinfoil's proxy was started again")
-        if self.client.before_send:
-            await self.client.before_send()                 # last: whether it may be sent at all
+            raise _restarted()
         return await self.inner.handle_async_request(request)
 
     async def aclose(self) -> None:
@@ -248,11 +254,10 @@ class _ForRun(httpx.AsyncBaseTransport):
 class TinfoilPlanClient(TinfoilDirectClient):
     """TinfoilDirectClient, each sealed request sent to the window's proxy with the placeholder for a key."""
 
-    def __init__(self, state: TinfoilState, base_url: str = TINFOIL_BASE_URL, *, transport_factory=_SealedToHelper):
+    def __init__(self, state: TinfoilState, base_url: str = TINFOIL_BASE_URL, *, transport_factory=SealedToHelper):
         # made right after `current` said which key to seal to, with nothing awaited between: what is kept then is that
         super().__init__(base_url, PLACEHOLDER, state, transport_factory=lambda key, route: _ForRun(
             self, self.enclave._running, self.enclave._verified, transport_factory(key, route)))
-        self.before_send = None
 
     @property
     def endpoint(self) -> str:
@@ -263,6 +268,10 @@ class TinfoilPlanClient(TinfoilDirectClient):
             async for event in super().stream(*args, **kwargs):
                 yield event
         except PrivateModeError as e:
+            if getattr(e.__cause__, "restarted", False):
+                # started again between the check and the request twice running: it will settle, so a status Claude Code
+                # asks again after, as PlanEnclave.current says of the same (until Dec 2026 "refused our key twice", for good)
+                raise PrivateModeError("Tinfoil's proxy keeps starting again, so this request wasn't run.", 503) from e
             said = in_words(e)
             if said is e:
                 raise

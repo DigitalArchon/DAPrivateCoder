@@ -37,10 +37,10 @@ from .. import netpolicy as netguard
 from ..providers import TINFOIL_SEARCH_URL
 from . import tinfoil_v3
 from .client import read_lines
-from .private_mode import Enclave, PrivateModeError, Verified, _reading, environment_proxy, relay_said, sealing_transport
+from .private_mode import Enclave, PrivateModeError, Verified, _reading, environment_proxy, sealing_transport
 from .secure_http import ProviderError, loads
 from .tinfoil_direct import NOT_PINNED, TlsPin, TlsPinMismatch, origin_of, v3_verify
-from .websearch import UNREADABLE, SearchError, normalize
+from .websearch import NEVER_WRITTEN, UNREADABLE, MaySend, NotAllowed, SearchError, ask_leave, asking, broken, normalize
 
 HOST = urlsplit(TINFOIL_SEARCH_URL).hostname or ""
 REPO = "tinfoilsh/confidential-websearch"
@@ -52,14 +52,38 @@ SECONDS = 60                        # and the search itself (a second or two)
 MAX_REPLY_CHARS = 4 * 1024 * 1024
 RESULTS = 8
 ANSWER_CHARS, LINK_CHARS = 2000, 300        # of each result: extracts to answer from, or a line to choose a page by
+# Every failure in these words, or ones like them below: never the server's own (websearch.py says why)
 _REFUSED = {401: "it refused your Tinfoil API key", 402: "your Tinfoil account has no API credit left",
             403: "it refused your Tinfoil API key", 429: "it takes no more searches just now"}
+_CODES = {-32600: "it didn't take the request as asked", -32601: "it no longer has a search to ask for",
+          -32602: "it didn't take the search as asked", -32603: "something failed inside it"}
+_TOOL_CODES = {
+    "pii_check_unavailable": "its filter for personal details isn't answering, so it didn't pass the query on",
+    "injection_check_unavailable": "its filter for harmful results isn't answering, so it withheld them"}
 
 
 def _unsent(message: str) -> SearchError:
     error = SearchError(message)
     error.sent = False
     return error
+
+
+class _Leave(httpx.AsyncBaseTransport):
+    """`inner`, with `may_send` asked before each request is handed to it, and again once its connection is made
+    (websearch.asking), so that a search never goes once the session may send nothing: what comes before it, a server
+    verified and a key read, can take a minute."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, may_send: MaySend | None):
+        self._inner = inner
+        self._may_send = may_send
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        ask_leave(self._may_send)
+        request.extensions = {**request.extensions, "trace": asking(self._may_send, request.extensions.get("trace"))}
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
 
 
 class TinfoilSearch:
@@ -84,10 +108,10 @@ class TinfoilSearch:
         return verified
 
     async def search(self, api_key: str, query: str, *, links: bool = False, sites: list[str] | None = None,
-                     after: str = "") -> dict:
+                     after: str = "", may_send: MaySend | None = None) -> dict:
         """As websearch.web_search answers, with `sealing` (the suite it was sealed with) and `note` (what the server's
         filters did, "" for nothing). SearchError otherwise: its `sent` False where nothing left, its `cost` what it
-        cost all the same."""
+        cost all the same. `may_send` is asked each time the query is about to go, the second time too."""
         try:
             netguard.check_key(api_key, HOST)
         except ValueError as e:
@@ -101,32 +125,48 @@ class TinfoilSearch:
         if after:
             arguments["start_published_date"] = after
         asked = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search", "arguments": arguments}}
-        from ehbp import EHBPError, KeyConfigMismatchError
+        from ehbp import KeyConfigMismatchError
         for attempt in (0, 1):
-            verified = await self._attested()
             try:
-                result = await asyncio.wait_for(self._ask(api_key, asked, verified), SECONDS)
-                return {**_found(result), "sealing": verified.sealing}
-            except asyncio.TimeoutError:
-                raise SearchError(f"Tinfoil's search server didn't answer within {SECONDS} seconds") from None
+                return await self._once(api_key, asked, may_send)
             except KeyConfigMismatchError as e:
                 # its key has changed since (a new release): it couldn't read the query. Attested again, asked once more
-                self.enclave.invalidate(verified)
                 if attempt:
                     raise SearchError("Tinfoil's search server refused the key it had just been verified with, twice") from e
-            except TlsPinMismatch as e:
-                self.enclave.invalidate(verified)
-                raise _unsent("the server that answered isn't the verified one (its TLS key is another), so nothing was "
-                              "sent") from e
-            except EHBPError as e:
-                raise SearchError(f"the encrypted answer couldn't be opened: {relay_said(str(e))}") from e
-            except httpx.ConnectError as e:
-                raise _unsent(f"could not reach Tinfoil's search server: {relay_said(str(e))}") from e
-            except (httpx.HTTPError, ProviderError) as e:
-                raise SearchError(f"the connection to Tinfoil's search server failed: {relay_said(str(e))}") from e
+            except SearchError as e:
+                if not attempt or e.sent:
+                    raise
+                # the first did leave, sealed to the key the server had before
+                why = "this session may send nothing now" if isinstance(e, NotAllowed) else str(e)
+                raise SearchError("Tinfoil's search server couldn't read the query, its key having just changed, and it "
+                                  f"wasn't sent again: {why}") from e
         raise AssertionError("unreachable")
 
-    async def _ask(self, api_key: str, asked: dict, verified: Verified) -> dict:
+    async def _once(self, api_key: str, asked: dict, may_send: MaySend | None) -> dict:
+        """One request to the server, attested first where it isn't: what search() returns, or its SearchError;
+        KeyConfigMismatchError for one the server had another key by then to open with."""
+        from ehbp import EHBPError, KeyConfigMismatchError
+        verified = await self._attested()
+        try:
+            result = await asyncio.wait_for(self._ask(api_key, asked, verified, may_send), SECONDS)
+            return {**_found(result), "sealing": verified.sealing}
+        except asyncio.TimeoutError:
+            raise SearchError(f"Tinfoil's search server didn't answer within {SECONDS} seconds") from None
+        except KeyConfigMismatchError:
+            self.enclave.invalidate(verified)
+            raise
+        except TlsPinMismatch as e:
+            self.enclave.invalidate(verified)
+            raise _unsent("the server that answered isn't the verified one (its TLS key is another), so nothing was "
+                          "sent") from e
+        except EHBPError as e:
+            raise SearchError(f"the encrypted answer couldn't be opened ({type(e).__name__})") from e
+        except NEVER_WRITTEN as e:
+            raise _unsent(f"could not reach Tinfoil's search server: {broken(e)}") from e
+        except (httpx.HTTPError, ProviderError) as e:
+            raise SearchError(f"Tinfoil's search server was asked, but {broken(e)}") from e
+
+    async def _ask(self, api_key: str, asked: dict, verified: Verified, may_send: MaySend | None) -> dict:
         """The tool's result, as the server answers one request (streamable HTTP: an event stream, or JSON)."""
         from ehbp.protocol import RESPONSE_NONCE_HEADER
         headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json, text/event-stream",
@@ -134,30 +174,18 @@ class TinfoilSearch:
         # a pin for this request alone, on a connection of its own, as the router's (TinfoilDirectClient._one_request)
         pin = TlsPin(HOST, verified.tls_public_key)
         route = environment_proxy(TINFOIL_SEARCH_URL)
-        async with httpx.AsyncClient(transport=self._transport_factory(verified.hpke_public_key, route),
+        async with httpx.AsyncClient(transport=_Leave(self._transport_factory(verified.hpke_public_key, route), may_send),
                                      **_reading(timeout=SECONDS, follow_redirects=False)) as client:
             async with client.stream("POST", TINFOIL_SEARCH_URL, json=asked, headers=headers,
                                      extensions={"trace": pin}) as resp:
                 if resp.status_code >= 400:
-                    # written by Tinfoil's servers, not the enclave: never sealed, so said as that, and short
-                    said = _said((await resp.aread()).decode(errors="replace"))
                     why = _REFUSED.get(resp.status_code, "it couldn't answer")
-                    raise SearchError(f"Tinfoil's search server didn't search: {why} (HTTP {resp.status_code}"
-                                      + (f"; it said, unauthenticated: {said}" if said else "") + ")", status=resp.status_code)
+                    raise SearchError(f"Tinfoil's search server didn't search: {why} (HTTP {resp.status_code})",
+                                      status=resp.status_code)
                 if not 200 <= resp.status_code < 300 or RESPONSE_NONCE_HEADER not in resp.headers:
                     raise SearchError(f"the answer wasn't sealed by the verified server (HTTP {resp.status_code}), so it "
                                       "isn't used", status=resp.status_code)
                 return await _result_in(resp)
-
-
-def _said(body: str) -> str:
-    """What a refusal says: its error's message, where it is JSON, else what there is of it."""
-    try:
-        error = loads(body)["error"]
-        body = error["message"] if isinstance(error, dict) else error
-    except (ValueError, KeyError, TypeError):
-        pass
-    return relay_said(str(body))
 
 
 async def _result_in(resp: httpx.Response) -> dict:
@@ -188,7 +216,9 @@ def _answer(text: str) -> dict | None:
         return None                                   # a notification on the way
     error = message.get("error")
     if isinstance(error, dict):
-        raise _billed(f"Tinfoil's search server refused the search: {relay_said(str(error.get('message') or 'no reason given'))}")
+        code = error.get("code")
+        raise _billed("Tinfoil's search server refused the search: "
+                      + _CODES.get(code if isinstance(code, int) else 0, "it couldn't answer"))
     return message["result"] if isinstance(message.get("result"), dict) else None
 
 
@@ -203,14 +233,8 @@ def _found(result: dict) -> dict:
     data = result.get("structuredContent")
     data = data if isinstance(data, dict) else {}
     if result.get("isError"):
-        said = {"pii_check_unavailable": "its filter for personal details isn't answering, so it didn't pass the query on",
-                "injection_check_unavailable": "its filter for harmful results isn't answering, so it withheld them"
-                }.get(str(data.get("error_code") or ""))
-        if not said:
-            content = result.get("content")
-            texts = [b.get("text") for b in content if isinstance(b, dict)] if isinstance(content, list) else []
-            said = relay_said(" ".join(t for t in texts if isinstance(t, str))) or "no reason given"
-        raise _billed(f"Tinfoil's search failed: {said}")
+        raise _billed("Tinfoil's search failed: " + _TOOL_CODES.get(
+            str(data.get("error_code")), "it couldn't search (Exa, which it asks, may not have answered)"))
     results = data.get("results", False)              # null when it found none
     if results is not None and not isinstance(results, list):
         raise _billed("Tinfoil's search server answered with no list of results")

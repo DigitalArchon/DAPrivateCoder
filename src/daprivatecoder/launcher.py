@@ -319,10 +319,13 @@ def mcp_config(profile: Profile, config_path: Path | None, base: dict[str, str],
                editors: list[tuple[str, Path]] | tuple = (), folder: str = "") -> dict | None:
     """The web search server for Claude Code's --mcp-config (None: the profile doesn't search). It is given
     what the session's proxy is (start_proxy): the editor whose switch started the session, if one did, and
-    the session's folder, so that before each search it asks what the proxy asks before each request (gate.py)."""
+    the session's folder, so that before each search it asks what the proxy asks before each request (gate.py). And what
+    to search with, as this session was told (search_notice, and `profile`, which searching() may have changed): the server
+    starts later, and again after a break, and read the settings then, so a session told Tinfoil would search through
+    NanoGPT once they had been changed (until Dec 2026)."""
     if profile.web_search == "off":
         return None
-    args = python_argv("search-server", "--profile", profile.name)[1:]
+    args = python_argv("search-server", "--profile", profile.name, "--search", profile.web_search)[1:]
     if config_path is not None:
         args += ["--config", str(config_path)]
     for name, path in editors:
@@ -470,19 +473,29 @@ class Activity:
         self._path, self._session, self._seconds = path, session, seconds
         self._counts: dict = {}
         self._new = threading.Event()
+        self._ended = False
         threading.Thread(target=self._keep, daemon=True, name="session-activity").start()
 
     def told(self, active: int, waiting: int) -> None:
         self._counts = {"active": active, "waiting": waiting}
         self._new.set()
 
+    def end(self) -> None:
+        """The session is over: its file removed, and by the thread again where a write still under way makes it anew
+        after that (until Dec 2026 it stayed, for the window to list). Nothing is waited for, nor any lock taken: called
+        from the handler of a signal, which may have come in the middle of told()."""
+        self._ended = True
+        self._path.unlink(missing_ok=True)
+
     def _keep(self) -> None:
-        while self._new.wait() and self._path.exists():         # its file goes with the session
+        while self._new.wait() and not self._ended and self._path.exists():         # its file goes with the session
             self._new.clear()
             try:
                 config.write_private(self._path, json.dumps({**self._session, **self._counts}))
             except OSError:
                 pass                                            # the window shows the counts it had
+            if self._ended:
+                self._path.unlink(missing_ok=True)
             time.sleep(self._seconds)
 
 

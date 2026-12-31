@@ -17,7 +17,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from daprivatecoder import config, manager, providers, tinfoil_helper
+from daprivatecoder import config, manager, providers, proxy, tinfoil_helper
 from daprivatecoder.config import Profile
 from daprivatecoder.llm import tinfoil_plan
 from daprivatecoder.llm.private_mode import PrivateModeError, Verified
@@ -431,7 +431,7 @@ async def test_the_sealing_transport_drops_the_tls_pin_the_hop_to_this_computer_
             seen.append(request.extensions)
             return httpx.Response(200)
     monkeypatch.setattr(tinfoil_plan, "sealing_transport", lambda key, route: seen.append((key, route)) or Seals())
-    async with httpx.AsyncClient(transport=tinfoil_plan._SealedToHelper("key", "http://proxy.example")) as client:
+    async with httpx.AsyncClient(transport=tinfoil_plan.SealedToHelper("key", "http://proxy.example")) as client:
         await client.post("http://127.0.0.1:9/", extensions={"trace": lambda *a: None})
     assert seen[0] == ("key", None) and "trace" not in seen[1] and "timeout" in seen[1]
 
@@ -634,16 +634,11 @@ async def sent_through(helper, factory):
         return None
     state.enclave = tinfoil_plan.PlanEnclave(helper, verify=verify, signed_in=lambda: PLAN)
     state.listing.known = known
-    p._plan_client = lambda state: _with_check(tinfoil_plan.TinfoilPlanClient(state, transport_factory=factory))
+    p._plan_client = lambda state: tinfoil_plan.TinfoilPlanClient(
+        state, transport_factory=lambda key, route: proxy._CheckedTransport(key, route, factory))      # as proxy.py has it
     r = await call(p, "POST", "/v1/messages", message("glm-5-3"))
     await p.aclose()
     return r, verified, [x for x in records if x["kind"] == "request"][-1]
-
-
-def _with_check(client):
-    from daprivatecoder import proxy
-    client.before_send = proxy._dispatch
-    return client
 
 
 async def test_a_proxy_started_again_just_before_the_request_goes_is_verified_and_gets_it():
@@ -657,6 +652,18 @@ async def test_a_proxy_started_again_just_before_the_request_goes_is_verified_an
             429, json={"error": {"message": "Too many requests"}}))
     r, verified, logged = await sent_through(helper, factory)
     assert sent == ["run 2"] and verified == [1, 2] and r.status_code == 429 and manager._sent(logged) == "sealed"
+
+
+async def test_a_proxy_started_again_before_each_try_is_one_claude_code_asks_again_after():
+    """It was told as the enclave refusing our key twice, which Claude Code doesn't ask again after (until Dec 2026)."""
+    helper, sent = Runs(), []
+
+    def factory(key, route):
+        helper.now = Running(helper.now.url, helper.now.since + 1)
+        return httpx.MockTransport(lambda request: sent.append(key))
+    r, verified, logged = await sent_through(helper, factory)
+    assert not sent and verified == [1, 2] and manager._sent(logged) == ""
+    assert "keeps starting again" in r.text and "x-should-retry" not in r.headers
 
 
 async def test_claude_code_asks_again_while_the_window_starts_the_proxy_again():
@@ -928,6 +935,27 @@ def test_a_button_waits_for_the_windows_own_look_and_not_for_a_sign_in(window, m
     m._step_stop = None
 
 
+@pytest.mark.parametrize("step", ["install", "login"])
+async def test_a_cancel_while_the_step_still_waits_for_the_windows_look_ends_it(window, monkeypatch, step):
+    """The button had said Cancel since the press, and the press was lost: the download or the sign-in began once the
+    look was over (until Dec 2026)."""
+    m, began = window.state.manager, []
+    monkeypatch.setattr(tinfoil_helper, step, lambda stop, **_: began.append(step))
+    asked = m.proxy_install if step == "install" else m.proxy_sign_in
+    with m._proxy_lock:
+        task = asyncio.create_task(asked())
+        await asyncio.sleep(0)
+        assert m.proxy_state()["step"] == ("install" if step == "install" else "sign-in")
+        with pytest.raises(manager.UserError, match="busy"):                 # one step at a time, waiting or not
+            await asked()
+        m.proxy_cancel()
+        with pytest.raises(manager.UserError, match=tinfoil_helper.STOPPED):
+            await asyncio.wait_for(task, 1)                                  # at once, not when the look is over
+    assert not began and m._step_stop is None and m.proxy_state()["step"] == ""
+    await asked()                                                            # and it can be asked for again
+    assert began == [step]
+
+
 @pytest.mark.parametrize("window_looks", [True, False])
 def test_what_a_killed_window_left_is_cleared_and_holds_up_no_sign_out(window, window_looks, monkeypatch):
     m = window.state.manager
@@ -982,7 +1010,13 @@ def test_the_counts_for_the_window_are_written_by_a_thread_of_their_own(tmp_path
     disk.set()
     assert until(lambda: wrote and wrote[-1][1] == {"provider": "tinfoil-plan", "active": 49, "waiting": 0}, 5)
     assert len(wrote) <= 3 and all(t is not threading.current_thread() for t, _ in wrote)
-    path.unlink()                                           # the session ended: its file isn't made anew
+    disk.clear()                                            # the session ends as a write is under way
+    activity.told(1, 0)
+    assert until(lambda: not activity._new.is_set(), 5)
+    activity.end()
+    assert not path.exists()
+    disk.set()
+    assert until(lambda: wrote[-1][1]["active"] == 1 and not path.exists(), 5)       # nor by that write, once it is through
     activity.told(0, 0)
     time.sleep(0.05)
     assert not path.exists()

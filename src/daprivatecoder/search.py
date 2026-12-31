@@ -19,8 +19,10 @@ A search company reads every query, whichever it is. What a profile searches wit
 Whatever the choice, a query naming this computer or its user, or holding a secret, is refused
 before it goes (identity.py); Claude Code asks before each search, as for any MCP tool, showing
 it; and a session makes at most MAX_SEARCHES. Nothing is searched while the session may send nothing:
-before each search the server asks what the session's proxy asks before each request (gate.py: DA
-Private Coder closed, the editor that started the session switched off or to another kind). Each search is logged with its cost, never the query.
+before each search, and again each time one is about to go, the server asks what the session's proxy asks before
+each request (gate.py: DA Private Coder closed, the editor that started the session switched off or to another kind).
+Each search is logged with its cost, never the query, and one that fails in the app's own words, never the provider's,
+which might repeat the query or the key (llm/websearch.py).
 Results are untrusted: text in them that looks like instructions is named in the reply
 (safety/inject.py, DA Toolkit's and DA Vibe Manager's), and what no one can see is taken out.
 """
@@ -128,16 +130,25 @@ class SearchServer:
         if self.log is not None:
             self.log.write("search", mode=self.mode, **fields)
 
+    def _may_send(self) -> str:
+        return self._gate() if self._gate is not None else ""
+
+    def _not_allowed(self, why: websearch.NotAllowed) -> tuple[str, bool]:
+        self._record(status="refused", reason=str(why))
+        return f"Not searched: {why}", True
+
     async def search(self, args: dict) -> tuple[str, bool]:
         """(the tool's reply, whether it is an error)."""
         if self.mode not in MODES or self.mode == "off":
             return "Web search is switched off in DA Private Coder's settings. Use what you know.", True
         # asked before every search, as the session's proxy asks before every request: closed, or switched off for
         # this session, nothing goes (the search server lives on with Claude Code, after DA Private Coder has quit)
-        why = self._gate() if self._gate is not None else ""
-        if why:
-            self._record(status="refused", reason=why)
-            return f"Not searched: {why}", True
+        # The key and a server's verification are waited for after this, so it is asked again as the search is about to
+        # go, each time one is (`may_send`; until Dec 2026 a search went that had been waiting as the window closed)
+        try:
+            websearch.ask_leave(self._may_send)
+        except websearch.NotAllowed as e:
+            return self._not_allowed(e)
         # without what no one can see, checked and sent alike: a zero-width space inside a key, an address
         # or a name hid it from the check, and the search provider reads past it
         query = " ".join(visible(str(args.get("query") or "")).split())[:400]
@@ -174,7 +185,7 @@ class SearchServer:
             how = "" if self.account == "nanogpt" else f" --provider {self.account}"
             return f"Not searched: no {name} API key is stored (daprivatecoder key set{how}).", True
         want = {"zero-retention": ZERO_RETENTION, "tinfoil": "tinfoil"}.get(self.mode) or BEST[purpose]
-        narrow = {"sites": sites, "after": after}
+        narrow = {"sites": sites, "after": after, "may_send": self._may_send}
         note = ""
         started = time.monotonic()
         try:
@@ -189,9 +200,17 @@ class SearchServer:
                 other = websearch.ZDR_FALLBACK if zdr else websearch.FALLBACK
                 if self.mode != "best" or want == other or not (zdr or e.status >= 500):
                     raise
-                out = await websearch.web_search(self.base_url, key, query, other, http=self.http, **narrow)
+                try:
+                    out = await websearch.web_search(self.base_url, key, query, other, http=self.http, **narrow)
+                except websearch.SearchError as second:
+                    if second.sent:
+                        raise
+                    raise e from None               # the first did go, and failed: nothing was asked of another
                 note = (f"{NAMES[want]} isn't allowed while your NanoGPT account requires zero data retention"
                         if zdr else f"{NAMES[want]} failed on NanoGPT's side (HTTP {e.status})")
+        except websearch.NotAllowed as e:
+            self.count -= 1
+            return self._not_allowed(e)
         except websearch.SearchError as e:
             self._record(provider=want, status=e.status or 0, error=str(e)[:300],
                          seconds=round(time.monotonic() - started, 1), **({} if e.sent else {"dispatched": False}),
@@ -253,6 +272,16 @@ def _error(mid, code: int, message: str) -> dict:
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": message}}
 
 
+async def answered(server: SearchServer, msg: dict) -> dict | None:
+    """server.handle, whatever it raises told as the tool's failure, by its kind alone: what it says might repeat what
+    it was working on."""
+    try:
+        return await server.handle(msg)
+    except Exception as e:  # noqa: BLE001 - Claude Code shows it
+        said = f"DA Private Coder's search server failed ({type(e).__name__})."
+        return _error(msg.get("id"), -32603, said) if msg.get("id") is not None else None
+
+
 async def serve_stdio(server: SearchServer) -> None:
     """Serve Claude Code on stdin and stdout, one JSON message a line, until it closes stdin."""
     loop = asyncio.get_running_loop()
@@ -272,11 +301,7 @@ async def serve_stdio(server: SearchServer) -> None:
         if not isinstance(msg, dict):
             await send(_error(None, -32600, "Not a request."))
             return
-        try:
-            reply = await server.handle(msg)
-        except Exception as e:  # noqa: BLE001 - Claude Code shows it as the tool's failure
-            reply = _error(msg.get("id"), -32603, str(e)) if msg.get("id") is not None else None
-        await send(reply)
+        await send(await answered(server, msg))
 
     while line := await reader.readline():
         if not line.strip():

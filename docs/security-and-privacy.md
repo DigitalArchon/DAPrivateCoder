@@ -221,7 +221,7 @@ nothing. Tinfoil's search server passes a search on to Exa ([next](#tinfoils-sea
 
 ### Tinfoil's search server (websearch.tinfoil.sh)
 
-Only for a kind of session whose **Web search** is **Tinfoil**. Each query goes to
+Only for a kind of session whose **Web search** is **Tinfoil and Exa**. Each query goes to
 `https://websearch.tinfoil.sh/mcp` with your Tinfoil key, sealed on this computer to that server's
 attested enclave, over a connection pinned to the TLS key the attestation proved. Without the key, and
 to the same host: its attestation, Tinfoil's V3 document for a fresh random number of the app's.
@@ -319,7 +319,7 @@ as usual (plain `claude`, or a folder not chosen for DA Private Coder) is Anthro
   goes there only if it was stored for one of those three. The checks of an attestation (Tinfoil's
   bundle and V3 document, Sigstore, Intel, NVIDIA, Chutes' chute-wide evidence) carry no key. No key is deleted for
   it. It isn't in any log,
-  message or error. A key with a space, a line break or a character no key has in it is refused
+  message or error: a provider's refusal that quotes it is passed on and logged without it. A key with a space, a line break or a character no key has in it is refused
   when it is stored and whenever it is read, without being repeated back.
 - **A password written into an address** (`https://user:password@host/v1`, for a provider of your
   own behind a password, or in NanoGPT's address) goes to your keyring with the address as typed;
@@ -672,7 +672,8 @@ it's down.
 - **A `private/` or `TEE/` model** you pick in a standard session is still sealed, or attested, as
   in those sessions. Once a private model has been used, nothing more of that session goes in the
   clear: everything said so far is in every request.
-- **Images** go as they are to a model that sees them, by its provider's list. For one that can't,
+- **Images** go as they are to a model that sees them, by its provider's list. A model the list
+  doesn't have is looked up again; while the list can't be read, nothing is sent. For one that can't see,
   they are described by the profile's **Images** model, but only by one that sees, and that is at
   least as protected as the request they are in (a private one for a private model's): without one,
   the model is told it can't see them.
@@ -717,12 +718,15 @@ Linkup or Tinfoil that fails is never tried with another provider.
   what it found, a secret only by its first characters. It is read as the search provider reads
   it: characters no one can see are taken out first, so they can't hide anything from the check,
   and the query checked is the one sent.
-- **Only while DA Private Coder is open.** Before each search, the search server asks what the
-  session's proxy asks before each request: the app open, and for a session your editor started,
+- **Only while DA Private Coder is open.** Before each search, and again as it is about to go (a
+  second try too), the search server asks what the session's proxy asks before each request: the app open, and for a session your editor started,
   its switch and its folder's choice still naming the session's kind. If not, nothing is sent, and
   Claude Code is told why.
 - **Limited.** A session makes at most 40 searches. Each is logged with its provider, status, the
-  number of results and the cost (Tinfoil's by its listed price), never the query.
+  number of results and the cost (Tinfoil's by its listed price), never the query. One that fails is
+  told and logged in the app's own words: the provider's might repeat the query, or your key.
+- **Where the session said.** It searches with what was chosen when the session started, whatever the
+  settings say later.
 - **Results are untrusted.** Text in them that looks like instructions to the model is named in the
   result, which you see too, and text no one can see is taken out before the model reads them.
 - **They can't speak for the app.** DA Private Coder's own notes to the model begin

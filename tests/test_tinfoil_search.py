@@ -204,9 +204,9 @@ async def test_an_answer_the_enclave_didnt_seal_is_never_used(tinfoil, fake):
 
 
 @pytest.mark.parametrize("status, body, says", [
-    (401, {"error": {"message": "invalid api key"}}, "it refused your Tinfoil API key (HTTP 401; it said, unauthenticated: invalid api key)"),
-    (402, {"error": "insufficient credit"}, "no API credit left (HTTP 402; it said, unauthenticated: insufficient credit)"),
-    (429, {}, "it takes no more searches just now (HTTP 429"), (503, {}, "it couldn't answer (HTTP 503")])
+    (401, {"error": {"message": "invalid api key"}}, "it refused your Tinfoil API key (HTTP 401)"),
+    (402, {"error": "insufficient credit"}, "no API credit left (HTTP 402)"),
+    (429, {}, "it takes no more searches just now (HTTP 429)"), (503, {}, "it couldn't answer (HTTP 503)")])
 async def test_a_refusal_says_why_and_costs_nothing(tinfoil, fake, status, body, says):
     fake.refusal = httpx.Response(status, json=body)
     e = await refused(tinfoil)
@@ -216,8 +216,9 @@ async def test_a_refusal_says_why_and_costs_nothing(tinfoil, fake, status, body,
 @pytest.mark.parametrize("reply, says", [
     (stream(told({"isError": True, "structuredContent": {"error_code": "pii_check_unavailable"}})), "didn't pass the query on"),
     (stream(told({"isError": True, "structuredContent": {"error_code": "injection_check_unavailable"}})), "it withheld them"),
-    (stream(told({"isError": True, "content": [{"type": "text", "text": "search failed: exa 500"}]})), "exa 500"),
-    (stream(told(error={"code": -32602, "message": "bad arguments"})), "bad arguments"),
+    (stream(told({"isError": True, "content": [{"type": "text", "text": "search failed: exa 500"}]})), "(Exa, which it asks, may not have answered)"),
+    (stream(told(error={"code": -32602, "message": "bad arguments"})), "it didn't take the search as asked"),
+    (stream(told(error={"code": [], "message": "bad arguments"})), "refused the search: it couldn't answer"),
     (stream(told({"structuredContent": {"results": "none"}})), "no list of results"),
     (b"data: {\"jsonrpc\"", "ended before it was complete"), (stream(told(FOUND, id=7)), "ended before it was complete")])
 async def test_a_search_that_fails_once_it_got_there_is_counted_at_its_price(tinfoil, fake, reply, says):
@@ -277,6 +278,74 @@ async def test_one_that_fails_there_goes_nowhere_else_and_is_logged_as_it_was(ti
     assert "cost" not in there and _sent(there) == "tinfoil-search"
     assert billed["cost"] == PRICE and billed["cost_estimated"] is True
     assert unsent["dispatched"] is False and _sent(unsent) == "" and "cost" not in unsent
+
+
+KEY, QUERY = "tk-synthetic-1234567", "summer example weather"
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.Response(401, json={"error": {"message": f"invalid key {KEY}"}}), httpx.Response(500, text=f"{QUERY} {KEY}"),
+    httpx.RemoteProtocolError(f"illegal status line: b'{QUERY} {KEY}'"),
+    stream(told(error={"code": -32602, "message": f"invalid arguments: {QUERY}"})),
+    stream(told({"isError": True, "structuredContent": {"error_code": QUERY}, "content": [{"type": "text", "text": f"can't search {QUERY}"}]}))])
+async def test_what_the_server_says_of_a_failure_is_in_neither_the_reply_nor_the_log(tinfoil, fake, tmp_path, answer):
+    """It may repeat what it was given: the key, quoted in a refusal, reached Claude Code and the log, and the query the
+    log (until Dec 2026)."""
+    s = server(tinfoil, UsageLog(tmp_path / "log", "s1"), key=KEY)
+    if isinstance(answer, bytes):
+        fake.reply = answer
+    elif isinstance(answer, httpx.Response):
+        fake.refusal = answer
+    else:
+        def breaks(request):
+            raise answer
+        tinfoil._transport_factory = lambda key, route=None: httpx.MockTransport(breaks)
+    text, failed = await s.search({"query": QUERY})
+    logged = (tmp_path / "log").read_text()
+    assert failed and _sent(read(tmp_path / "log")[0]) == "tinfoil-search"
+    for said in (KEY, "summer"):
+        assert said not in text and said not in logged
+
+
+@pytest.mark.parametrize("while_", ["it is verified", "it is verified again", "the connection is made"])
+async def test_a_query_doesnt_go_once_the_app_is_closed_while_it_waited(tinfoil, fake, tmp_path, monkeypatch, while_):
+    """Asked once, before the server was verified, which takes seconds: a search went out after Quit (until Dec 2026)."""
+    closed, real = [], tinfoil._attested
+    again = while_ == "it is verified again"
+    fake.refuse_key = 1 if again else 0
+
+    async def verified():
+        found = await real()
+        if while_ != "the connection is made" and len(tinfoil.attested) == 1 + again:
+            closed.append(1)
+        return found
+    monkeypatch.setattr(tinfoil, "_attested", verified)
+    if while_ == "the connection is made":
+        class Connects(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request):
+                closed.append(1)
+                await request.extensions["trace"]("http11.send_request_headers.started", {"request": None})
+                pytest.fail("the headers were written")
+        tinfoil._transport_factory = lambda key, route=None: Connects()
+    s = server(tinfoil, UsageLog(tmp_path / "log", "s1"))
+    s._gate = lambda: "DA Private Coder is closed, so nothing was sent." if closed else ""
+    text, failed = await s.search({"query": "zig comptime"})
+    [line] = read(tmp_path / "log")
+    assert failed and not fake.requests                      # nothing the enclave could read
+    if again:                                               # the first did go, sealed to the key it had before
+        assert "wasn't sent again: this session may send nothing now" in text and _sent(line) == "tinfoil-search"
+    else:
+        assert text == "Not searched: DA Private Coder is closed, so nothing was sent."
+        assert line["status"] == "refused" and _sent(line) == "" and s.count == 0 and not fake.wire
+
+
+async def test_a_server_that_cant_be_reached_is_said_and_logged_as_not_sent(tinfoil, tmp_path):
+    def down(request):
+        raise httpx.ConnectError("connection refused")
+    tinfoil._transport_factory = lambda key, route=None: httpx.MockTransport(down)
+    text, failed = await server(tinfoil, UsageLog(tmp_path / "log", "s1")).search({"query": "zig comptime"})
+    assert failed and "could not reach Tinfoil's search server: connection refused" in text
+    assert _sent(read(tmp_path / "log")[0]) == ""
 
 
 async def test_it_refuses_the_same_queries_and_needs_its_own_key(tinfoil, fake):
