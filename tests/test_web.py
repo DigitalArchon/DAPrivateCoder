@@ -234,22 +234,20 @@ const test = (st) => st.what ? setupWhat(st.what) : st.search ? searchNeedsNanog
     assert "without one, sessions start with web search off" in search
 
 
-def test_setup_stays_where_the_window_opened_it_and_usage_comes_last():
+def test_setup_stays_where_the_window_opened_it():
     """Choosing a provider in Setup whose key isn't stored yet (Tinfoil) made setup needed again, and the whole
     section moved to the top of the window; choosing NanoGPT put it back near the end. Where it goes is settled as the
-    window opens, and Usage, whose list grows long, is last."""
-    stubs = """
+    window opens: across the top when it was still needed then, else beside the enclaves."""
+    code = script("needsSetup", "layout", "render", "FIELDS", "scrollsAt", "scrollsBack", "fieldAt", "fieldBack") + """
 const S = { setupFirst: null };
 const drawn = [];
-const page = { scrollTop: 0, replaceChildren: (...c) => drawn.push(c) };
+const page = { scrollTop: 0, className: "", querySelectorAll: () => [], replaceChildren: (...c) => drawn.push([page.className, c]) };
 const $ = () => page;
-const applyTheme = () => {}, renderTop = () => {};
-const [setupSection, startSection, sessionsSection, editorSection, modelsSection, verifySection, appSection,
-  usageSection] = ["setup", "start", "sessions", "editor", "models", "verify", "app", "usage"].map((n) => () => n);
-"""
-    code = script("needsSetup", "pageOrder", "render", "FIELDS", "fieldAt", "fieldBack") + stubs + """
+const h = (tag, attrs, ...children) => ({ [attrs.class]: children.filter(Boolean) });
+const applyTheme = () => {}, renderTop = () => {}, renderBar = () => {};
+const [setupSection, startSection, sessionsSection, editorSection, modelsSection, verifySection,
+  usageSection] = ["setup", "start", "sessions", "editor", "models", "verify", "usage"].map((n) => () => n);
 const document = { activeElement: null };
-const ready = { config_error: "", claude: { path: "/usr/bin/claude" }, setup_ready: true };
 const test = (opened) => {
   S.setupFirst = null; drawn.length = 0;
   for (const st of opened) { S.state = st; render(); }
@@ -258,12 +256,15 @@ const test = (opened) => {
     done = {"config_error": "", "claude": {"path": "/usr/bin/claude"}, "setup_ready": True}
     tinfoil = {**done, "setup_ready": False}       # Setup's provider changed to one with no key stored
     opened_done, opened_new = run(code, [[done, tinfoil, done], [tinfoil, done, tinfoil]])
-    later = ["start", "sessions", "editor", "models", "verify", "setup", "app", "usage"]
-    assert opened_done == [later] * 3
-    assert opened_new == [["setup", "start", "sessions", "editor", "models", "verify", "app", "usage"]] * 3
+
+    def panels(side):
+        return [{"left": ["start", "sessions"]},
+                {"main": ["models", {"lower": [{"mid": ["editor", "usage"]}, {"side": side}]}]}]
+    assert opened_done == [["", panels(["verify", "setup"])]] * 3
+    assert opened_new == [["setup-first", ["setup", *panels(["verify"])]]] * 3
 
 
-def test_usage_folded_says_what_today_and_this_month_cost():
+def test_usages_heading_says_what_today_and_this_month_cost():
     code = script("money", "usageSaid") + "\nconst test = (u) => usageSaid(u);"
     assert run(code, [{"today": 0.1234, "month": 2.5, "requests_today": 3},
                       {"today": None, "month": None, "requests_today": 1}]) == [
@@ -293,7 +294,7 @@ def test_start_says_what_its_kind_runs_and_settings_are_tabs_not_its_toggle():
     """Start said "Any model from NanoGPT. Choose them under Models, below.", and Models had a Private / TEE / Standard
     toggle drawn as Start's, which only chose the settings shown. Start says what the kind runs; Settings has tabs."""
     code = script("KINDS", "PROVIDERS", "providerSaid", "providerName", "shortModel", "EFFORTS", "SEARCHES",
-                  "kindSummary", "SESSIONS", "seg", "tabs", "sealedInUse") + """
+                  "kindSummary", "SESSIONS", "seg", "tabs") + """
 const h = (tag, attrs, ...children) => ({ tag, attrs, children });
 const profiles = {
   standard: { provider: "nanogpt", model: "z-ai/glm-5.3", opus_model: "moonshotai/kimi-k3", fast_model: "z-ai/glm-5.3-flash",
@@ -301,55 +302,64 @@ const profiles = {
   private: { provider: "nanogpt", model: "private/glm-5-3", opus_model: "private/kimi-k3-1-pro",
     fast_model: "private/deepseek-v4-1-flash", reasoning: "low", web_search: "zero-retention" } };
 const test = (c) => c.summary ? kindSummary({ config: { profiles } }, c.summary)
-  : c.drawn ? [seg("tee", () => {}).attrs.class, tabs("tee", () => {}).attrs.class, tabs("tee", () => {}).children[0][1].attrs]
-  : sealedInUse(c.st);"""
-    standard, private, drawn, *use = run(code, [
-        {"summary": "standard"}, {"summary": "private"}, {"drawn": True},
-        {"st": {"start": "standard", "folders": {"other": "", "list": [{"profile": "standard"}]}, "sessions": []}},
-        {"st": {"start": "standard", "folders": {"other": "", "list": [{"profile": "tee"}]}, "sessions": []}},
-        {"st": {"start": "standard", "folders": {}, "sessions": [{"kind": "private"}]}},
-        {"st": {"start": "private"}}])
+  : [seg("tee", () => {}).attrs.class, tabs("tee", () => {}).attrs.class, tabs("tee", () => {}).children[0][1].attrs];"""
+    standard, private, drawn = run(code, [{"summary": "standard"}, {"summary": "private"}, {"drawn": True}])
     assert standard == ("NanoGPT · z-ai/glm-5.3 · Opus: moonshotai/kimi-k3 · Quick: z-ai/glm-5.3-flash · effort high, "
                         "checks low · web search Perplexity and Kagi")      # a profile without check_effort: low
     assert private.startswith("NanoGPT · glm-5-3 · Opus: kimi-k3-1-pro · Quick: deepseek-v4-1-flash · effort low")
     assert drawn[0] == "seg" and drawn[1] == "tabs" and drawn[2]["role"] == "tab" and drawn[2]["aria-selected"] == "true"
-    assert use == [False, True, True, True]
 
 
 def test_a_field_keeps_the_focus_and_its_cursor_when_the_page_is_drawn_again():
     """The page is drawn anew whenever something arrives: the list of models, as the window opened, took the focus
     from the project folder being typed, and the rest of the path went nowhere; a list changed with the keyboard lost
-    it too (until Nov 2026). The field drawn in the same place is given the focus back, and the cursor where it was."""
+    it too (until Nov 2026). The same field, by its name, is given the focus back, and the cursor where it was: with
+    three kinds of session side by side, one's list arriving adds fields before another's, and by its place the next key
+    would have changed another kind's setting."""
     code = script("FIELDS", "fieldAt", "fieldBack") + """
 class El {
-  constructor(tag, kids = [], type = "") {
-    Object.assign(this, { tagName: tag, children: kids, type, focused: false });
-    if (tag === "INPUT") Object.assign(this, { selectionStart: 0, selectionEnd: 0 });
+  constructor(key, text = false) {
+    Object.assign(this, { dataset: key ? { key } : {}, focused: false });
+    if (text) Object.assign(this, { selectionStart: 0, selectionEnd: 0 });
   }
-  matches() { return ["INPUT", "SELECT", "TEXTAREA"].includes(this.tagName); }
-  contains(el) { return el === this || this.children.some((c) => c.contains(el)); }
-  all() { return this.children.flatMap((c) => [c, ...c.all()]); }
-  querySelectorAll() { return this.all().filter((e) => e.matches()); }
+  matches() { return true; }
   focus() { this.focused = true; }
   setSelectionRange(a, b) { Object.assign(this, { selectionStart: a, selectionEnd: b }); }
 }
-// Start (a folder field, a button), then Settings (its lists); drawn again, Settings may have gained a row
-const draw = (extra) => new El("MAIN", [new El("DIV", [new El("INPUT", [], "text"), new El("BUTTON")]),
-  new El("DIV", [new El("SELECT"), ...(extra ? [new El("SELECT")] : []), new El("SELECT"), new El("INPUT", [], "radio")])]);
-const test = ([section, index, extra]) => {
-  const before = draw(false), after = draw(extra);
-  const el = before.children[section].querySelectorAll()[index];
-  if (el.tagName === "INPUT") el.setSelectionRange(9, 9);
+const page = (...fields) => ({ fields, contains: (el) => fields.includes(el), querySelectorAll: () => fields });
+const draw = (route) => page(new El("start.folder", true), new El("private.model"), ...(route ? [new El("standard.route.glm")] : []),
+  new El("standard.model"), new El("standard.reasoning"), new El(""));
+const test = ([index, route, gone]) => {
+  const before = draw(false), after = gone ? page(new El("private.model")) : draw(route);
+  const el = before.fields[index];
+  if ("selectionStart" in el) el.setSelectionRange(9, 9);
   fieldBack(after, fieldAt(before, el));
-  const got = after.all().filter((e) => e.focused);
-  return got.map((e) => [after.children.indexOf(after.children.find((s) => s.contains(e))),
-    after.children.find((s) => s.contains(e)).querySelectorAll().indexOf(e), e.selectionStart ?? null]);
+  return after.fields.filter((e) => e.focused).map((e) => [e.dataset.key, e.selectionStart ?? null]);
 };"""
-    folder, effort, shifted, first = run(code, [[0, 0, False], [1, 1, False], [1, 2, True], [1, 0, False]])
-    assert folder == [[0, 0, 9]]                    # the folder being typed, the cursor where it was
-    assert effort == [[1, 1, None]]                 # a list changed with the keyboard
-    assert shifted == []                            # a row came before it: no other kind of field is given it
-    assert first == [[1, 0, None]]
+    folder, effort, shifted, gone, unnamed = run(code, [[0, False], [3, False], [3, True], [2, False, True], [4, False]])
+    assert folder == [["start.folder", 9]]                       # the folder being typed, the cursor where it was
+    assert effort == shifted == [["standard.reasoning", None]]   # a list changed with the keyboard, one come before it too
+    assert gone == unnamed == []                                 # no other field is given it
+
+
+def test_every_field_of_the_page_has_a_name_to_be_given_the_focus_back_by():
+    """fieldBack finds a field by its data-key: one without lost the focus each time the page was drawn."""
+    text = APP_JS.read_text(encoding="utf-8")
+    fields = [text[m.start():m.start() + 420] for m in re.finditer(r'h\("(?:input|select|textarea)"', text)]
+    assert len(fields) > 12
+    for field in fields:
+        assert '"data-key"' in field, field[:120]
+
+
+def test_a_panel_keeps_where_it_was_scrolled_to_when_the_page_is_drawn_again():
+    code = script("scrollsAt", "scrollsBack") + """
+const test = () => {
+  const els = (tops) => { const list = Object.entries(tops).map(([scroll, scrollTop]) => ({ dataset: { scroll }, scrollTop })); return { list, querySelectorAll: () => list }; };
+  const after = els({ usage: 0, editor: 0, setup: 0 });
+  scrollsBack(after, scrollsAt(els({ usage: 240, editor: 0, verify: 30 })));
+  return after.list.map((e) => [e.dataset.scroll, e.scrollTop]);
+};"""
+    assert node(code) == [["usage", 240], ["editor", 0], ["setup", 0]]
 
 
 def test_only_the_list_of_models_last_asked_for_is_shown():
@@ -376,12 +386,12 @@ const test = async () => {
     assert json.loads(done.stdout) == [2, [{"id": "stub/alpha"}], "", None, 1]
 
 
-def test_the_tab_shown_asks_for_its_list_of_models_once():
-    """Settings' tab follows Start's kind until one is picked, and choosing that kind showed its tab without asking for
-    its list: "Loading NanoGPT's TEE models…" stayed for good (until Nov 2026)."""
+def test_a_kind_shown_asks_for_its_list_of_models_once():
+    """Choosing a kind of session showed its settings without asking for its list: "Loading NanoGPT's TEE models…"
+    stayed for good (until Nov 2026)."""
     text = APP_JS.read_text(encoding="utf-8")
-    models_section = re.search(r"^function modelsSection\(.*?^}$", text, re.M | re.S).group(0)
-    assert "wantModels(tab);" in models_section
+    settings = re.search(r"^function kindSettings\(.*?^}$", text, re.M | re.S).group(0)
+    assert "if (asksList(st, tab)) wantModels(tab);" in settings
     code = script("wantModels") + """
 const S = { models: { private: [] }, modelsLoading: {} };
 const asked = [];
@@ -412,7 +422,7 @@ const test = ([provider, profiles]) => [setupDone({ config: { profiles } }, prov
         ["custom", {**nano, "standard": {"provider": "custom", "base_url_shown": "https://my.example/v1"}}]])
     assert tinfoil == ["Tinfoil is set up for Private sessions.", [["private", True]], ["standard"]]
     assert back[0] == ("NanoGPT is set up. Private sessions still run on Tinfoil, TEE sessions on Chutes and Standard "
-                       "sessions on Anthropic: change that in Settings, in each kind's tab.") and back[1] == []
+                       "sessions on Anthropic: change that in Settings.") and back[1] == []
     assert alone[0] == "NanoGPT is set up."
     assert own[:2] == ["Your provider is set up for Standard sessions.", [["standard", True]]]
 
@@ -421,7 +431,7 @@ def test_setups_own_provider_address_is_saved_by_enter_and_then_put_away():
     """Setup's address of a provider of your own, once saved, stayed with its Save, and a second Save sent no provider
     ("There's no provider called ''"); Enter in the field did nothing (until Nov 2026)."""
     code = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "keyName", "SETUP_KINDS", "needsSetup", "setupWhat",
-                  "searchNeedsNanogpt", "check", "keyControls", "setupSection") + """
+                  "searchNeedsNanogpt", "check", "keyControls", "panel", "setupSection") + """
 const h = (tag, attrs, ...children) => ({ tag, attrs: attrs || {}, value: (attrs || {}).value, children: children.flat(),
   querySelector: () => ({ append: () => {} }) });
 const S = { drafts: { setupUrl: "https://my.example/v1" }, replacing: "", setupOwn: "custom" };
@@ -494,7 +504,7 @@ const test = (st) => { renderTop(st); return [shown["#status-text"].textContent,
                          "provider_keys": {"private": {"signs_in": True}},
                          "ready": {"private": False, "tee": False, "standard": True}}])
     assert plan == ["Private sessions need you to sign in to Tinfoil",
-                    "Can't start yet: sign in to your Tinfoil plan under Settings (the Private tab)."]
+                    "Can't start yet: sign in to your Tinfoil plan under Settings (Private)."]
     assert broken == ["The settings file has an error",
                       "Can't start yet: the settings file has an error, shown at the top of the window."]
 
@@ -512,6 +522,14 @@ const chosen = (select) => select.children.filter((o) => o.attrs.selected).map((
 """
 
 
+# the settings of the three kinds, drawn (modelsSection), over what a test puts in S and the state
+SETTINGS = script("KINDS", "SESSIONS", "PROVIDERS", "providerSaid", "keyName", "serviceOf", "SEALED_KINDS", "kindOn", "chipOf", "onPlan", "providerName",
+                  "leadOf", "shortModel", "warningSaid", "readers", "tabs", "panel", "about", "aboutKind", "listSaid", "providersFor", "keyControls",
+                  "ROLES", "CONTEXTS", "asksList", "ROWS", "SEARCH_CHOICES", "LEVELS", "providerCells", "kindSettings", "modelsSection") + TREE + """
+const modelLabel = (m) => m.id, act = () => Promise.resolve(true), render = () => {}, loadModels = () => {}, inTheClear = () => null;
+"""
+
+
 def node(code: str):
     js = code + "\nPromise.resolve(test()).then((r) => console.log(JSON.stringify(r)));"
     done = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
@@ -524,11 +542,10 @@ def test_a_profile_of_the_settings_files_own_in_the_editors_folders_is_drawn_by_
     runs, and a folder listed, the page wasn't drawn at all (KINDS[…] of it was read); and a folder on it was shown
     as Private, the first of its choices, every other folder as normal Claude Code (until Dec 2026)."""
     code = script("KINDS", "SESSIONS", "PER_FOLDER", "NORMAL", "kindLabel", "kindName", "modelsOf", "profileChoices",
-                  "check", "editorSection") + TREE + """
+                  "check", "panel", "about", "warningSaid", "warningOf", "editorSection") + TREE + """
 const S = { drafts: {}, state: null };
 const kindModels = (k) => `${k} models`;
-const chipOf = (k) => h("span", {}, k);
-const warningOf = () => null;
+const serviceOf = () => "", providerName = () => "NanoGPT";
 const act = () => Promise.resolve(true), api = () => Promise.resolve({}), guarded = (fn) => fn(), once = (n, fn) => fn();
 const render = () => {};
 const st = (other, list) => ({ can_choose_folder: true, editors: [{ name: "VSCodium", state: "on", mode: PER_FOLDER }],
@@ -614,19 +631,19 @@ def test_a_routes_choice_is_shown_as_it_was_saved():
     """"A host I choose…", then "Cheapest": the priority was saved, and the list went back to "A host I choose…" with
     the hosts beside it, since that it was being chosen was taken back only after the page had been drawn."""
     labels = re.search(r"^const ROUTE_LABELS = .*?;$", APP_JS.read_text(encoding="utf-8"), re.M | re.S).group(0)
-    code = script("ROUTES", "price", "routeRow") + labels + TREE + """
+    code = script("ROUTES", "PROVIDERS", "providerSaid", "price", "routePicks") + labels + TREE + """
 const S = { models: { standard: [{ id: "z-ai/glm-5.3", routable: true }] }, hosts: { "z-ai/glm-5.3": { hosts: [] } },
   routeHost: {}, routeFp8: {} };
 const p = { provider: "nanogpt", routes: {} };
 const saved = [];
 let drawnAs = null;
-const draw = () => { drawnAs = chosen(all(routeRow({}, "standard", p, "z-ai/glm-5.3"), "select")[0])[0][0]; };
+const draw = () => { drawnAs = chosen(all(routePicks({}, "standard", p, "z-ai/glm-5.3"), "select")[0])[0][0]; };
 const render = draw;
 // the server's part: the route kept, and the page drawn with it before the action's promise is answered (act)
 const act = (method, path, body) => { saved.push(body.route); p.routes = body.route ? { [body.model]: body.route } : {};
   draw(); return Promise.resolve(true); };
 const loadHosts = () => {};
-const pick = (v) => all(routeRow({}, "standard", p, "z-ai/glm-5.3"), "select")[0].attrs.onchange({ target: { value: v } });
+const pick = (v) => all(routePicks({}, "standard", p, "z-ai/glm-5.3"), "select")[0].attrs.onchange({ target: { value: v } });
 const test = async () => {
   const out = [];
   for (const v of ["host", "price", "host", "auto"]) {
@@ -659,25 +676,26 @@ const test = () => {
   draw({ in_the_clear: "declined", clear_host: ask.clear_host });      // answered
   draw(ask);                                                           // Ask me again: once more
   draw({ ...ask, clear_host: "http://192.168.1.51:8080" });            // another address: its own question
+  inTheClear({ in_the_clear: "" }, "chutes", "tee");                   // another kind's key, drawn beside it, asks nothing
+  draw({ ...ask, clear_host: "http://192.168.1.51:8080" });
   return out;
 };"""
-    assert node(code) == [1, 1, 1, 1, 2, 3]
+    assert node(code) == [1, 1, 1, 1, 2, 3, 3]
 
 
 def test_the_model_chosen_is_shown_as_chosen_also_where_its_choices_leave_it_out():
     """A model its provider lists, but without what the choice asks of it (tool calls; for Images, that it sees, which
     a provider of your own doesn't say): the list showed its first choice as if that were the one chosen."""
-    code = script("KINDS", "SESSIONS", "PROVIDERS", "ROLES", "providerSaid", "modelsSection") + TREE + """
+    code = SETTINGS + """
 const S = { tab: "standard", models: { standard: [{ id: "stub/alpha", tools: true, vision: null },
   { id: "stub/eyes", tools: true, vision: null }, { id: "stub/talks", tools: false, vision: null }] }, modelsError: {},
-  modelsLoading: {}, hosts: {}, customUrl: "" };
-const wantModels = () => {}, routeRow = () => null, providerRows = () => [], contextRows = () => [], searchPart = () => null;
-const chipOf = () => null, warningOf = () => null, serviceOf = () => "", tabs = () => null, providerName = () => "your provider";
-const modelLabel = (m) => m.id, act = () => Promise.resolve(true), render = () => {}, loadModels = () => {};
+  modelsLoading: {}, hosts: {}, customUrl: "", drafts: {} };
+const wantModels = () => {}, routePicks = () => null;
 const profile = (fields) => ({ kind: "standard", provider: "custom", model: "stub/alpha", opus_model: "stub/alpha",
   fast_model: "stub/alpha", vision_model: "", reasoning: "low", web_search: "off", context: 200000, ...fields });
 const test = () => [{ vision_model: "stub/eyes" }, { model: "stub/talks" }, { opus_model: "stub/gone" }, {}].map((fields) =>
-  all(modelsSection({ start: "standard", config: { profiles: { standard: profile(fields) } } }), "select").slice(0, 4).map(chosen));"""
+  all(modelsSection({ start: "standard", key: { stored: true }, config: { profiles: { standard: profile(fields) } } }), "select")
+    .filter((s) => /model$/.test(s.attrs["data-key"])).map(chosen));"""
     eyes, talks, gone, plain = node(code)
     assert eyes[3] == [["stub/eyes", "stub/eyes"]]                           # listed: said as it is, not "no longer listed"
     assert talks[0] == [["stub/talks", "stub/talks"]]
@@ -698,7 +716,136 @@ def test_setup_says_what_chutes_is_for_by_the_kind_it_runs():
     assert standard.startswith("Standard sessions run on Chutes, not private")
 
 
-def test_one_folder_chooser_at_a_time_and_a_fold_is_kept_only_as_the_user_leaves_it():
+def test_one_folder_chooser_at_a_time():
     text = APP_JS.read_text(encoding="utf-8")
     assert text.count('once("choose", () => guarded(async () => {') == 2 == text.count('api("POST", "/api/choose-folder"')
-    assert "if (e.target.open !== open) S.verifyOpen = e.target.open;" in text
+
+
+# ---------------------------------------------------------------------- the dashboard, Dec 2026
+
+KINDS_SHOWN = """
+const S = { state: null, tab: "", models: {}, modelsError: {}, modelsLoading: {}, hosts: {}, customUrl: "", drafts: {}, replacing: "" };
+const asked = [];
+const wantModels = (kind) => asked.push(kind);
+const routePicks = () => null;
+const profile = (kind, more) => ({ kind, provider: "nanogpt", model: `${kind}/a`, opus_model: `${kind}/a`, fast_model: `${kind}/a`, vision_model: "",
+  reasoning: "low", web_search: "zero-retention", context: 200000, ...more });
+const state = (more, profiles = {}) => S.state = { start: "private", key: { stored: true, ending: "1234" }, ready: {}, services: {}, provider_keys: {},
+  config: { profiles: Object.fromEntries(SESSIONS.map((k) => [k, profile(k, profiles[k])])) }, ...more };
+const cells = (drawn, row) => all(drawn, "div").filter((d) => new RegExp(`^cell kind-\\\\w+ ${row}( |$)`).test(d.attrs.class)).map(text);
+"""
+
+
+def test_the_three_kinds_settings_are_in_sight_together_each_saying_who_can_read_it():
+    """All of it on one screen (the author, Dec 31 2026): the three kinds side by side, where tabs showed one. What
+    isn't private is said in the open in each column, never only behind an ⓘ."""
+    code = SETTINGS + KINDS_SHOWN + """
+const test = () => {
+  const plain = modelsSection(state({}));
+  const readable = cells(plain, "readers"), heads = cells(plain, "head");
+  const sealed = modelsSection(state({ services: { private: "tinfoil", tee: "chutes" } }, { standard: { provider: "openrouter" } }));
+  return [readable, heads, cells(sealed, "readers"), cells(sealed, "head"), all(plain, "select").map((s) => s.attrs["data-key"]).filter((k) => /reasoning/.test(k)),
+    all(plain, "select").every((s) => s.attrs["aria-label"])];
+};"""
+    readable, heads, sealed, sealed_heads, efforts, labelled = node(code)
+    assert readable == ["Only the verified enclave", "NanoGPT; not the company running the model",
+                        "NanoGPT and the company running the model"]
+    assert [h.rstrip("i") for h in heads] == ["Privateend-to-end encrypted", "TEETEE: not end-to-end encrypted", "Standardnot private"]
+    assert sealed == ["Only the verified enclave", "Only the model's instance, on Chutes' word", "OpenRouter and the company running the model"]
+    assert "(Tinfoil, post-quantum)" in sealed_heads[0] and "(Chutes, partial)" in sealed_heads[1]
+    assert efforts == ["private.reasoning", "tee.reasoning", "standard.reasoning"] and labelled
+
+
+def test_a_provider_isnt_asked_for_its_models_only_because_its_kind_is_in_sight():
+    """With the three kinds shown at once, their lists would all be asked for as the window opens: of a provider the
+    user has nothing with, too. Asked for: Start's kind's, those whose key is there, and one asked for by its button."""
+    code = SETTINGS + KINDS_SHOWN + """
+const test = () => [state({}), state({ start: "standard", ready: { private: true } }), state({ ready: { private: true, tee: true, standard: true } })].map((st) => {
+  asked.length = 0;
+  const drawn = modelsSection(st);
+  const first = asked.slice(), buttons = all(drawn, "button").filter((b) => /^Show /.test(text(b)));
+  buttons.forEach((b) => b.attrs.onclick());
+  return [first, buttons.map(text), asked.slice(first.length)];
+});"""
+    fresh, tinfoil_only, everything = node(code)
+    assert fresh == [["private"], ["Show NanoGPT's models"] * 3, ["private", "tee", "standard"]]
+    assert tinfoil_only[0] == ["private", "standard"] and everything[0] == ["private", "tee", "standard"]
+
+
+def test_the_settings_say_what_wont_work_or_isnt_private_in_them():
+    code = SETTINGS + KINDS_SHOWN + """
+const test = () => {
+  S.models = { private: [{ id: "private/a", context: 200000 }], tee: [{ id: "tee/a" }], standard: [{ id: "standard/a" }] };
+  const st = state({ key: { stored: false } }, { private: { web_search: "best", context: 1000000 }, standard: { provider: "anthropic", web_search: "off" } });
+  const drawn = modelsSection(st);
+  return [cells(drawn, "notes"), cells(drawn, "web_search").map((c) => /Off until Setup has a NanoGPT key$/.test(c)), cells(drawn, "key"), cells(drawn, "check_effort")];
+};"""
+    notes, search_off, keys, checks = node(code)
+    assert "holds only 200K" in notes[0] and "These searches aren't private." in notes[0] and notes[1] == notes[2] == ""
+    assert search_off == [True, True, False]
+    assert keys[0] == keys[1] == "None yet: add your NanoGPT key in Setup"
+    # Claude Code's requests go to an Anthropic-compatible provider as they are: no choice that would do nothing
+    assert checks[2] == "As Claude Code asks" and "Low (fastest)" in checks[0]
+
+
+def test_what_isnt_private_is_said_in_the_open_where_the_kind_is_chosen():
+    code = script("PROVIDERS", "providerSaid", "providerName", "serviceOf", "warningSaid", "warningOf") + TREE + """
+const st = (service) => ({ services: { tee: service }, config: { profiles: { standard: { provider: "openrouter" } } } });
+const test = () => [["private", ""], ["tee", ""], ["tee", "chutes"], ["standard", ""]].map(([kind, service]) => text(warningOf(st(service), kind)));"""
+    private, tee, chutes, standard = node(code)
+    assert private == ""
+    assert tee.startswith("Not end-to-end encrypted. NanoGPT can read every prompt, file and reply.")
+    assert chutes.startswith("Partial privacy. That only the model can read your text rests on software Chutes signs.")
+    assert standard.startswith("Not private. OpenRouter and the company running the model can read every prompt, file and reply")
+    start = re.search(r"^function startSection\(.*?^}$", APP_JS.read_text(encoding="utf-8"), re.M | re.S).group(0)
+    assert "warningOf(st, kind)," in start
+
+
+def test_a_mark_of_what_is_private_is_never_cut_short():
+    """"end-to-end encrypted (Chutes, partial)" cut to "(Chutes,…" where its column was narrow said more than is so."""
+    css = (APP_JS.parent / "style.css").read_text(encoding="utf-8")
+    rules = re.findall(r"^([^{}\n]*\.chip(?![-\w])[^{}\n]*)\{([^}]*)\}", css, re.M)
+    assert rules and not [r for r in rules if "ellipsis" in r[1] or "overflow" in r[1]]
+
+
+def test_quit_asks_again_while_sessions_run_on_it():
+    """It stands in the top bar, where a slip would stop every session."""
+    text = APP_JS.read_text(encoding="utf-8")
+    handler = text[text.index('$("#quit-btn").addEventListener'):]
+    code = """
+let onclick, looking = 0;
+const button = { dataset: {}, textContent: "Quit", addEventListener: (_, fn) => { onclick = fn; } };
+const $ = () => button, sent = [], timers = [];
+const setTimeout = (fn) => timers.push(fn), clearInterval = () => {}, h = () => null, guarded = (fn) => fn();
+const api = (method, path) => { sent.push(path); return Promise.resolve({}); };
+const document = { body: { replaceChildren: () => {} } };
+const S = { state: { sessions: [{}, {}] } };
+""" + handler[:handler.index("\n});") + 4] + """
+const press = () => { onclick({ currentTarget: button }); return [sent.length, button.textContent]; };
+const test = () => {
+  const out = [press()];
+  timers.splice(0).forEach((fn) => fn());                       // left alone: Quit again, and nothing was stopped
+  out.push([sent.length, button.textContent], press(), press());
+  S.state.sessions = []; button.dataset = {}; sent.length = 0;
+  return [...out, press()];                                     // none running: at once
+};"""
+    asks, left, again, quits, none = node(code)
+    assert asks == again == [0, "Click again: stops 2 sessions"] and left == [0, "Quit"]
+    assert quits[0] == 1 and none[0] == 1
+
+
+def test_enclave_checks_show_the_tee_profiles_model_first_and_as_checked_when_it_was():
+    """Four attestations are shown, the newest: the profile's own model, checked before four others, read "not checked
+    yet" beside its Check now."""
+    code = script("PROVIDERS", "KINDS", "serviceOf", "onPlan", "panel", "about", "attestedAs", "verifySection") + TREE + """
+const S = { checking: "", stopping: false };
+const attested = (model) => ({ t: "2026-12-31T01:50:00", model, level: "full", summary: "held", what: `about ${model}`, error: "" });
+const state = (models) => ({ services: {}, provider_keys: {}, key: { stored: true }, attestation: null, tinfoil_attestation: null, tee_upstreams_note: "",
+  config: { profiles: { private: { provider: "nanogpt" }, tee: { provider: "nanogpt", model: "TEE/mine" } } }, tee_attestations: models.map(attested) });
+const test = () => [["TEE/a", "TEE/b", "TEE/c", "TEE/d", "TEE/mine"], ["TEE/a"], []].map((models) =>
+  all(verifySection(state(models)), "div").filter((d) => d.attrs.class === "attest").slice(1)
+    .map((d) => [text(all(d, "b")[0]), /not checked yet/.test(text(d)), all(d, "button").some((b) => text(b) === "Check now")]));"""
+    old, other, none = node(code)
+    assert old == [["TEE/mine", False, True], ["TEE/a", False, False], ["TEE/b", False, False], ["TEE/c", False, False]]
+    assert other == [["TEE/mine", True, True], ["TEE/a", False, False]]
+    assert none == [["TEE/mine", True, True]]

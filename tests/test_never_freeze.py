@@ -4,6 +4,7 @@ ends, a quit with work still under way. Each test here failed before its fix."""
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 
@@ -1123,7 +1124,11 @@ stopCheck().then(() => console.log(JSON.stringify({ stopping: S.stopping, posted
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout) == {"stopping": True, "posted": [["POST", "/api/check", {"stop": True}]], "drawn": 1}
     section = test_web.script("verifySection")
-    assert section.count('[h("span", { class: "spinner" }), stopButton()]') == 4 and "if (!S.stopping) throw e;" in section
+    # every check's button is made by one function, which puts the spinner and Stop beside it
+    assert section.count('[h("span", { class: "spinner" }), stopButton()]') == 1 and "if (!S.stopping) throw e;" in section
+    made = section[section.index("const button = (key, label, start"):]
+    assert "stopButton()" in made[:made.index(";\n")]
+    assert len(re.findall(r"\bbutton\((?:\"tinfoil\"|\"private\"|tee\.model), \"Check now\"", section)) == 4
 
 
 # ---------------------------------------------------------------------- a session's processes

@@ -24,7 +24,7 @@ NAME = "DA Private Coder"
 DESKTOP_ID = "daprivatecoder"
 WEBKIT_INSTALL = ("Ubuntu, Mint, Debian: sudo apt install gir1.2-webkit2-4.1 · Fedora: sudo dnf install webkit2gtk4.1 · "
                   "Arch, CachyOS: sudo pacman -S webkit2gtk-4.1")
-WINDOW_SIZE = (560, 860)
+WINDOW_SIZE = (1520, 980)              # the whole dashboard at once, on a 1920x1080 screen too (web/style.css)
 MIN_SIZE = (400, 480)
 SCREEN_MARGIN = (40, 100)            # for the panel, the title bar and some desk around it
 BACKGROUND = {"dark": "#111418", "light": "#f4f6f9", "system": "#111418"}

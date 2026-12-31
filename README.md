@@ -9,7 +9,7 @@ Mode models. Every request Claude Code makes is sealed on your computer to a Tin
 attestation was checked first; NanoGPT only relays ciphertext. Plain `claude` keeps running as
 usual, on Anthropic's models.
 
-Its window sets it up (your NanoGPT key, the switch for your editor and which folders it covers),
+Its window, one dashboard, sets it up (your NanoGPT key, the switch for your editor and which folders it covers),
 chooses the models and how Claude Code searches the web, checks the enclave, opens Claude Code in a
 folder, shows each session running on it and where its last request went, and what each request
 cost, never what was said. **Claude Code runs on DA Private Coder only while it is open**: once you
@@ -73,8 +73,8 @@ Tinfoil's, Chutes', Anthropic's or another provider's.
    there and paste its key alone: Tinfoil runs Private sessions, Chutes TEE ones (its `-TEE`
    models), Anthropic, OpenRouter or a provider of your own Standard ones. Web search goes through
    NanoGPT, so without a NanoGPT key sessions start with it off.
-3. **Start Claude Code**: choose a folder, and **Open in VSCodium** (or VS Code), or **Open in a
-   terminal**. **Private** is chosen; **TEE** and **Standard** aren't end-to-end encrypted. To type
+3. **Start Claude Code**: choose a folder, and open it in a **Terminal**, **VSCodium** or
+   **VS Code**. **Private** is chosen; **TEE** and **Standard** aren't end-to-end encrypted. To type
    `claude-private` in a terminal yourself instead, **Install** the terminal commands (optional).
 4. **Running now** lists each Claude Code session on DA Private Coder: its folder, the editor or
    terminal it's in, its kind, the provider and models it runs on, the model its last answer came
@@ -109,7 +109,7 @@ the rest stay normal Claude Code, on Anthropic's servers with your own settings.
   Private, with the folders inside it), and **×** takes it off;
 - **All other folders**: normal Claude Code by default, or one of the three kinds.
 
-**Open in VSCodium** (or VS Code) in **Start Claude Code** does all of this in one step: it puts the
+Opening a folder in **VSCodium** (or **VS Code**) from **Start Claude Code** does all of this in one step: it puts the
 folder on the list as the kind chosen there, on its own, turns DA Private Coder on in that editor, and
 opens the folder. Windows open on other folders stay as they are, on folders inside it too, unless it
 was on the list already with **folders inside too** ticked.
@@ -130,7 +130,8 @@ will stop.
 DA Private Coder runs Claude Code only while it is open (its window, or `daprivatecoder --browser`).
 Closing the window doesn't close it where your desktop has a tray: it stays there, its sessions keep
 working, and the first time a notification says so. Its tray icon opens the window again (as does
-launching it again), and **Quit**, in its menu or at the bottom of the window, closes it. Without a
+launching it again), and **Quit**, in its menu or at the top of the window (clicked twice while
+sessions run on it), closes it. Without a
 tray (GNOME without the AppIndicator extension, say), closing the window quits. Where the desktop would
 show a tray icon but the AppIndicator library it needs isn't installed (KDE on CachyOS, say), a
 notification says so once, with the package to install for one.
@@ -297,8 +298,8 @@ check (refused, stopped or cut short) is marked **TEE ⚠ not shown to reach the
 routes each request, and only a record the attested key signed shows the enclave received it.
 
 Most of NanoGPT's TEE models attest only in part, which **Enclave checks** in the window (and
-`daprivatecoder check --profile tee`) says, beginning with what was attested; hover over what was
-found for what each shortfall costs. For a model RedPill
+`daprivatecoder check --profile tee`) says, beginning with what was attested; the ⓘ beside a model
+says what was found and what each shortfall costs. For a model RedPill
 serves, that is RedPill's gateway (**TEE gateway attested**), which passes each request on to the
 machine that runs the model: that machine is the gateway's word, in each reply's receipt, and this app
 doesn't check it ("the model's own enclave unchecked"). The GPU evidence in NanoGPT's report is made
@@ -354,14 +355,14 @@ runs the model:
   another machine on your network, where anyone on it could read them, neither goes until you say
   yes where the window asks (Settings, Standard; No is the default, and a No is kept): a key that
   went there with an earlier version is held back too, until you do.
-- **Runs on** (per model, NanoGPT and OpenRouter): the provider's own choice of host (on NanoGPT,
-  what a subscription covers), or the fastest, the cheapest, the quickest to answer, or a host you
+- **The host** beside each model (NanoGPT and OpenRouter): **Any host**, the provider's own choice (on
+  NanoGPT, what a subscription covers), or the fastest, the cheapest, the quickest to answer, or a host you
   pick from the provider's list, with its precision, price and speed; FP8 or better by default.
   **On NanoGPT a host you choose is paid per use, even for a model your subscription includes.**
 - On NanoGPT, every standard model goes to NanoGPT's Anthropic endpoint as Claude Code wrote it, nothing
   translated: less Claude Code's `metadata` and its thinking setting (given one, NanoGPT runs a model
   as its `:thinking` variant, which reasons at length whatever the effort; the effort decides, as
-  before), with images described for a model that can't see and the host chosen in **Runs on**.
+  before), with images described for a model that can't see and the host chosen beside it.
   On OpenRouter or another OpenAI-compatible provider, Claude Code's requests are translated.
 - A Claude model (`anthropic/…`) goes to the provider's Anthropic endpoint as Claude Code wrote it.
   A name of Claude Code's own (`claude-opus-…`) is refused, so nothing goes to Claude unless you pick
@@ -371,7 +372,7 @@ runs the model:
   clear.
 
 Both kinds have their own models, effort and web search (**Settings for each kind of session** in
-the window, a tab for each), and start from the window, a folder chosen for them in
+the window, side by side; a tab for each in a narrow one), and start from the window, a folder chosen for them in
 the editor, or `daprivatecoder claude --profile tee` (or `standard`) in a terminal.
 
 ## Web search

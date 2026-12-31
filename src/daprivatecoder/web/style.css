@@ -126,7 +126,7 @@ code { font-family: var(--mono); font-size: 12.5px; background: var(--code); pad
 #top { display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--panel); border-bottom: 1px solid var(--border); }
 .logo { width: 28px; height: 28px; }
 .title { flex: 1; min-width: 0; }
-.title .name { font-weight: 600; line-height: 1.2; }
+.title .name { font-weight: 600; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .status .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
 .status.ok .dot { background: var(--private); }
@@ -142,67 +142,69 @@ code { font-family: var(--mono); font-size: 12.5px; background: var(--code); pad
 .chip.tee { border-color: var(--tee); color: var(--tee); }
 .chip.bad { border-color: var(--danger); color: var(--danger); }
 .warnbox { background: var(--note-bg); color: var(--note-text); border-radius: 8px; padding: 6px 9px; font-size: 12.5px; margin-top: 6px; }
-.radio { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; cursor: pointer; }
-.radio input { margin-top: 3px; }
 .spinner { width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; flex: none; }
 @keyframes spin { to { transform: rotate(360deg); } }
-#toasts { position: fixed; bottom: 14px; left: 10px; right: 10px; display: flex; flex-direction: column; gap: 6px; z-index: 40; pointer-events: none; }
+#toasts { position: fixed; bottom: 14px; left: max(10px, calc(100vw - 480px)); right: 14px; display: flex; flex-direction: column; gap: 6px; z-index: 40; pointer-events: none; }
 .toast { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; box-shadow: 0 6px 20px var(--shadow); font-size: 13px; }
 .toast.error { border-color: var(--danger); }
 .toast.ok { border-color: var(--ok); }
 
-/* ---------------------------------------------------------------- this window */
-#page { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.section { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
-.section h3 { font-size: 14px; margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
+/* ---------------------------------------------------------------- this window: a dashboard */
+/* narrow, or while it is being made wide enough: the panels one under the other, and the page scrolls */
+#page { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+.left, .main, .lower, .mid, .side { display: contents; }
+.section { flex: none; min-width: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px 10px; }
+.section h3 { font-size: 14px; line-height: 1.4; margin: 0 0 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+.section h3 .said { font-weight: 400; font-size: 12.5px; color: var(--muted); }
+.section h3 .count { font-weight: 600; font-size: 11.5px; line-height: 17px; min-width: 17px; padding: 0 5px; text-align: center; border-radius: 9px;
+  background: var(--panel-2); }
+.panel-body, #about, .recent { scrollbar-width: thin; }
+.panel-body { min-width: 0; }
+.panel-body > .row + .row { margin-top: 6px; }
+#usage .panel-body { max-height: 340px; overflow: auto; }
+.grow { flex: 1; }
+.lead { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
+.gone { padding: 20px; }
+.spaced { margin-top: 8px; }
+.bad-text { color: var(--danger); }
+.warn-text { color: var(--warn); }
+.paths { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; padding-top: 6px; }
+.paths .mono { font-size: 11.5px; }
+select.inline { padding-top: 2px; padding-bottom: 2px; font-size: 13px; }
+/* a mark of what is private is never cut short ("…(Chutes, partial)"): where there is no room, what follows goes under it */
+.chip { flex: none; max-width: 100%; white-space: normal; }
+#top .title { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 14px; }
+#version { font-weight: 400; }
+
+/* what a setting means, behind its ⓘ */
+.about { flex: none; width: 16px; height: 16px; padding: 0; border-radius: 50%; background: transparent; color: var(--muted);
+  font-weight: 700; font-size: 11px; line-height: 14px; text-align: center; }
+.about:hover:not(:disabled), .about:focus-visible { color: var(--accent); border-color: var(--accent); }
+#about { position: fixed; z-index: 30; width: min(440px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow-y: auto; padding: 10px 14px;
+  background: var(--panel-2); border: 1px solid var(--accent); border-radius: 10px; box-shadow: 0 8px 28px var(--shadow); font-size: 13px;
+  -webkit-user-select: text; user-select: text; }
+#about:focus { outline: none; }
+#about p { margin: 6px 0 0; }
+
+/* Start: what new sessions are, its colour down the side */
 .section.start { border-left: 3px solid var(--private); }
 .section.start.tee { border-left-color: var(--tee); }
 .section.start.standard { border-left-color: var(--warn); }
-/* the folder keeps room for a path: in a narrow window the buttons go on the next line */
+.start .kind { gap: 6px 10px; }
+.start .row > button { padding-left: 10px; padding-right: 10px; }
+.mark-of { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+/* the folder keeps room for a path: where there is little, the buttons go on the next line */
 .start .row > input.folder { min-width: 190px; }
-.lead { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
-/* the setup checklist: what each thing is, whether it's done, and what to do */
-.check { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--border); }
-.check:first-of-type { border-top: none; }
-.check .mark { width: 20px; flex: none; text-align: center; font-weight: 700; }
-.check .mark.ok { color: var(--ok); }
-.check .mark.todo { color: var(--warn); }
-.check .mark.opt { color: var(--muted); }
-.check .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.check .what { font-weight: 600; }
-.check .detail { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
-.recent { display: flex; flex-direction: column; margin-top: 8px; }
-.recent .item { display: flex; gap: 6px; align-items: center; padding: 3px 0; }
-.recent .item .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; direction: rtl; text-align: left; }
-.model-row { display: grid; grid-template-columns: 84px 1fr; gap: 6px 10px; align-items: center; margin-bottom: 6px; }
-.model-row label { font-size: 12.5px; color: var(--muted); }
-.model-row select { width: 100%; }
-.totals { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 6px; }
-.totals .big { font-size: 18px; font-weight: 600; }
-.usage-box { overflow: auto; max-height: 45vh; }
-details.fold > summary { cursor: pointer; list-style: none; }
-details.fold > summary::-webkit-details-marker { display: none; }
-details.fold > summary h3::before { content: "▸"; color: var(--muted); }
-details.fold[open] > summary h3::before { content: "▾"; }
-details.fold:not([open]) > summary h3 { margin-bottom: 0; }
-.fold-said { font-weight: 400; margin-left: auto; }
-details.fold[open] .fold-said { display: none; }
-table.usage { width: 100%; border-collapse: collapse; font-size: 12px; }
-table.usage th { text-align: left; font-weight: 600; color: var(--muted); padding: 3px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; position: sticky; top: 0; background: var(--panel); }
-table.usage td { padding: 3px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
-table.usage td.num { text-align: right; font-variant-numeric: tabular-nums; }
-table.usage tr.bad td { color: var(--danger); }
-/* a failed request's reason, on a line of its own under it */
-table.usage tr.has-note td { border-bottom: none; }
-table.usage tr.note td { white-space: normal; overflow-wrap: anywhere; padding-top: 0; font-size: 11.5px; }
-.attest { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
-.fingerprint { font-family: var(--mono); font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
-.paths { font-size: 12.5px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
-/* the same radio button and checkbox whatever the system's GTK theme draws: without a size of their own, the
-   input style above (padding, border) and a flex row squeezed a checkbox to a dot (Fedora 44's WebKitGTK) */
-input[type=radio], input[type=checkbox] { accent-color: var(--private); width: 15px; height: 15px; flex: none; }
+.start .summary > span { overflow-wrap: anywhere; flex: 1 1 260px; }
+.recent { margin-top: 8px; padding-top: 4px; border-top: 1px solid var(--border); }
+.item { display: flex; gap: 6px; align-items: center; padding: 2px 0; min-width: 0; }
+.path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px;
+  direction: rtl; text-align: left; }
+.path.plain { direction: ltr; font: inherit; }
+.path.link { cursor: pointer; }
+.path.link:hover { text-decoration: underline; }
 /* the kinds of session: three buttons, the one chosen pressed in its colour */
-.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin: 0 0 8px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .seg-btn { border: none; border-radius: 0; background: transparent; color: var(--muted); padding: 3px 14px; }
 .seg-btn + .seg-btn { border-left: 1px solid var(--border); }
 .seg-btn:hover:not(:disabled) { color: var(--text); border-color: var(--border); }
@@ -210,32 +212,40 @@ input[type=radio], input[type=checkbox] { accent-color: var(--private); width: 1
 .seg-btn.kind-private.on { background: var(--private); }
 .seg-btn.kind-tee.on { background: var(--tee); }
 .seg-btn.kind-standard.on { background: var(--warn); color: #1b1300; }
-.check .body .warnbox { margin-top: 2px; }
-select.inline { padding-top: 2px; padding-bottom: 2px; font-size: 13px; }
-.col { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.model-row.route { margin-top: -2px; }
-.model-row.route > label { font-size: 11.5px; padding-left: 10px; }
-.model-row.route .row { min-width: 0; }
-.model-row.route select { width: auto; min-width: 0; max-width: 100%; flex: 1 1 140px; font-size: 12.5px; padding-top: 3px; padding-bottom: 3px; }
-label.tick { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-label.tick input { margin: 0; }
-.spaced { margin-top: 10px; }
-/* a part of a section under its own heading (a profile's web search, under its models) */
-.subsection { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
-.subsection h4 { font-size: 13.5px; margin: 0 0 6px; }
-.model-row > label { line-height: 1.25; }
+
 /* Running now: each session on DA Private Coder, and where its last request went */
-.session { display: flex; flex-direction: column; gap: 3px; padding: 6px 0; border-top: 1px solid var(--border); }
-.session:first-of-type { border-top: 0; }
-.session > .row { flex-wrap: nowrap; min-width: 0; }
-.session .path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono);
-  font-size: 12.5px; direction: rtl; text-align: left; }
+.session { display: flex; flex-direction: column; gap: 2px; padding: 5px 0; border-bottom: 1px solid var(--border); margin-bottom: 5px; }
+.session > .row { gap: 2px 8px; }
+.session .path { flex: 1 1 150px; }
 .session .small { overflow-wrap: anywhere; }
-.bad-text { color: var(--danger); }
-.recent .item .path.link { cursor: pointer; }
-.recent .item .path.link:hover { text-decoration: underline; }
-/* Settings: tabs for which kind's settings are shown, drawn unlike Start's toggle (which chooses what new sessions are) */
-.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: 0 0 10px; }
+/* requests refused here, which went nowhere */
+.session .refused { color: var(--warn); }
+
+/* Settings: a row for each setting, a column for each kind of session; the one new sessions are is tinted */
+.matrix { display: grid; grid-template-columns: max-content minmax(0, 1fr); }
+.matrix > .name { display: flex; align-items: flex-start; gap: 6px; padding: 6px 12px 2px 0; font-size: 12.5px; line-height: 17px; color: var(--muted); }
+.cell { min-width: 0; padding: 2px 10px; display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.cell.readers, .cell.key > .small { padding-top: 5px; line-height: 18px; }
+.cell.now { background: color-mix(in srgb, var(--panel-2) 70%, transparent); }
+.cell.head { flex-direction: row; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 3px 8px; padding-top: 5px; padding-bottom: 5px; border-top: 2px solid var(--border); }
+.cell.head.kind-private { border-top-color: var(--private); }
+.cell.head.kind-tee { border-top-color: var(--tee); }
+.cell.head.kind-standard { border-top-color: var(--warn); }
+.cell.readers { font-size: 12.5px; }
+.cell.readers.kind-standard, .cell.readers.kind-tee { color: var(--warn); }
+.cell.notes { justify-content: flex-start; align-items: flex-start; }
+.cell select, .cell input:not([type=checkbox]) { width: 100%; font-size: 13px; padding-top: 2px; padding-bottom: 2px; }
+.cell .row { gap: 4px 6px; }
+.cell .row.model { flex-wrap: nowrap; }
+.cell .row.model > select { flex: 1 1 62%; }
+.cell .row.model > select.route { flex: 1 1 38%; }
+.cell .row.host > select { flex: 1 1 140px; width: auto; }
+.cell .row > input { width: auto; }
+.cell .warnbox { margin-top: 0; }
+label.tick { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; }
+label.tick input { margin: 0; }
+/* tabs for which kind's settings a narrow window shows, drawn unlike Start's toggle (which chooses what new sessions are) */
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: 0 0 8px; }
 .tab { border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0; background: transparent;
   color: var(--muted); padding: 4px 16px; margin-bottom: -1px; }
 .tab:hover:not(:disabled) { color: var(--text); border-color: transparent; }
@@ -243,9 +253,94 @@ label.tick input { margin: 0; }
 .tab.kind-private.on { box-shadow: inset 0 2px 0 var(--private); }
 .tab.kind-tee.on { box-shadow: inset 0 2px 0 var(--tee); }
 .tab.kind-standard.on { box-shadow: inset 0 2px 0 var(--warn); }
-.tab-body > .row:first-child { margin-bottom: 6px; }
-/* Start: what a kind of session runs, in a line */
-.start .summary { margin: 0 0 6px; align-items: center; }
-.start .summary > span { overflow-wrap: anywhere; flex: 1 1 260px; }
-/* Running now: requests refused here, which went nowhere */
-.session .refused { color: var(--warn); }
+@media (max-width: 819px) {
+  .cell:not(.shown) { display: none; }
+  .cell.now { background: none; }
+}
+@media (min-width: 820px) {
+  .matrix { grid-template-columns: max-content repeat(var(--kinds, 3), minmax(0, 1fr)); }
+  .tabs { display: none; }
+}
+
+/* the editor's switches and Setup's list: what each thing is, whether it's done, and what to do */
+.check { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; border-bottom: 1px solid var(--border); }
+.check .mark { width: 14px; flex: none; text-align: center; font-weight: 700; }
+.check .mark.ok { color: var(--ok); }
+.check .mark.todo { color: var(--warn); }
+.check .mark.opt { color: var(--muted); }
+.check .body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 10px; }
+.check .what { font-weight: 600; font-size: 13px; }
+.check .detail { flex: 1 1 130px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.check .body .warnbox { margin-top: 2px; }
+.model-row { display: grid; grid-template-columns: 84px minmax(0, 420px); gap: 6px 10px; align-items: center; margin-bottom: 6px; }
+.model-row > label { font-size: 12.5px; color: var(--muted); }
+.model-row select { width: 100%; }
+.folders { margin: 4px 0; }
+.folders select.kind-private { border-color: var(--private); }
+.folders select.kind-tee { border-color: var(--tee); }
+.folders select.kind-standard { border-color: var(--warn); }
+
+/* the enclaves */
+.attest { display: flex; flex-direction: column; gap: 2px; font-size: 13px; padding: 4px 0 6px; border-bottom: 1px solid var(--border); }
+.attest .row { gap: 4px 8px; }
+.attest .found { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.fingerprint { font-family: var(--mono); font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.radio { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; padding-top: 6px; font-size: 13px; }
+
+table.usage { width: 100%; border-collapse: collapse; font-size: 12px; }
+table.usage th { text-align: left; font-weight: 600; color: var(--muted); padding: 2px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; position: sticky; top: 0; background: var(--panel); }
+table.usage th:nth-child(n + 4) { text-align: right; }
+table.usage td { padding: 2px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+table.usage .chip { white-space: nowrap; }
+/* the model gives way, so that the cost is always in sight */
+table.usage td.what { width: 99%; max-width: 0; min-width: 90px; overflow: hidden; text-overflow: ellipsis; }
+table.usage td.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.usage tr.bad td { color: var(--danger); }
+/* a failed request's reason, on a line of its own under it */
+table.usage tr.has-note td { border-bottom: none; }
+table.usage tr.note td { white-space: normal; overflow-wrap: anywhere; padding-top: 0; font-size: 11.5px; }
+/* the same radio button and checkbox whatever the system's GTK theme draws: without a size of their own, the
+   input style above (padding, border) and a flex row squeezed a checkbox to a dot (Fedora 44's WebKitGTK) */
+input[type=radio], input[type=checkbox] { accent-color: var(--private); width: 15px; height: 15px; flex: none; }
+
+/* in between: two panels beside each other, the settings across, and the page scrolls */
+@media (min-width: 820px) and (max-width: 1099px) {
+  .left, .lower { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; align-items: start; }
+  .main { display: flex; flex-direction: column; gap: 10px; }
+  .mid, .side { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+}
+/* wide enough for all of it at once: the panels fill the window, and one with more than fits scrolls on its own. Lower
+   than the least it takes, the page scrolls as well, over panels that keep a useful height */
+@media (min-width: 1100px) {
+  .narrow-only { display: none; }
+  #page { display: grid; grid-template-columns: clamp(350px, 26vw, 560px) minmax(0, 1fr); grid-template-rows: minmax(620px, 1fr); }
+  #page.setup-first { grid-template-rows: auto minmax(620px, 1fr); }
+  .left, .main, .mid, .side { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
+  .lower { flex: 1 1 0; min-height: 360px; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 10px; }
+  .section { display: flex; flex-direction: column; min-height: 0; }
+  .panel-body, #usage .panel-body { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
+  .left > .start { flex: none; }
+  .left > .running { flex: 1 1 0; min-height: 150px; }
+  .mid > .editor, .side > .verify { flex: 0 1 auto; min-height: 100px; }
+  .mid > .usage { flex: 1 1 0; min-height: 140px; }
+  .side > .setup { flex: 1 1 auto; min-height: 100px; }
+  /* Setup across the window, all of it */
+  #page > .setup { grid-column: 1 / -1; min-height: auto; }
+  #page > .setup > .panel-body { overflow: visible; }
+  #page > .setup .paths { flex-direction: row; flex-wrap: wrap; gap: 2px 18px; }
+}
+/* a laptop's height: a little less air, and the recent folders in a list of their own height */
+@media (min-width: 1100px) and (max-height: 1000px) {
+  .recent { max-height: 158px; overflow-y: auto; }
+}
+@media (min-width: 1100px) and (max-height: 800px) {
+  .cell select, .cell input:not([type=checkbox]) { padding-top: 0; padding-bottom: 0; }
+  .matrix > .name { padding-top: 4px; }
+  .cell { padding-top: 1px; padding-bottom: 1px; }
+  .recent { max-height: 96px; }
+}
+/* a large screen: the folders and usage beside each other */
+@media (min-width: 2000px) {
+  .lower { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mid { display: contents; }
+}

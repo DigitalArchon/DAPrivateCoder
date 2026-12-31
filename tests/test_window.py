@@ -932,3 +932,14 @@ def test_in_the_browser_the_signals_that_end_the_app_stop_its_server_first():
     finally:
         for sig, handler in before.items():
             signals.signal(sig, handler)
+
+
+def test_the_window_opens_large_enough_for_the_dashboard_and_never_larger_than_the_screen():
+    """All of it on one screen (style.css: side by side from 1100 wide); on a smaller screen, what fits it."""
+    from daprivatecoder.app import MIN_SIZE, SCREEN_MARGIN, WINDOW_SIZE, window_size
+    assert window_size((1920, 1080)) == window_size((2560, 1440)) == WINDOW_SIZE
+    assert window_size((1366, 768)) == (1366 - SCREEN_MARGIN[0], 768 - SCREEN_MARGIN[1])
+    assert window_size((320, 400)) == MIN_SIZE
+    css = (Path(manager.__file__).parent / "web" / "style.css").read_text(encoding="utf-8")
+    wide = int(re.search(r"@media \(min-width: (\d+)px\) \{\n  \.narrow-only", css).group(1))
+    assert wide < 1366 - SCREEN_MARGIN[0] < WINDOW_SIZE[0]

@@ -13,16 +13,22 @@
 <header id="top">
   <img src="/static/icon.svg" alt="" class="logo">
   <div class="title">
-    <div class="name">DA Private Coder</div>
+    <div class="name">DA Private Coder <span id="version" class="small muted"></span></div>
     <div id="status" class="status"><span class="dot"></span><span id="status-text">Starting…</span></div>
   </div>
+  <select id="theme" class="inline" title="Colours" aria-label="Colours">
+    <option value="dark">Dark</option><option value="light">Light</option><option value="system">System</option>
+  </select>
   <!-- drawn here rather than a ⟳ character, which some systems' fonts draw as a bracket -->
   <button id="refresh-btn" class="icon-btn" title="Look again" aria-label="Look again"><svg viewBox="0 0 24 24" width="18" height="18"
     fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg></button>
+  <button id="quit-btn" class="small">Quit</button>
 </header>
 <div id="banner" class="banner hidden"></div>
 <main id="page"></main>
+<!-- what an ⓘ says, outside the page: drawing the page again doesn't close it -->
+<div id="about" class="hidden" role="note" tabindex="-1"></div>
 <div id="toasts"></div>
 <script src="/static/app.js"></script>
 </body>

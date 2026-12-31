@@ -89,7 +89,12 @@ HTTPS. With your NanoGPT key, the app sends it:
 
 Without a key: its list of models, with their prices and what each can do; the list of Private Mode
 models; a private model's attestation, which comes through NanoGPT's relay; and the list of hosts
-that run an open model, when you open its **Runs on** choice.
+that run an open model, when you choose its host yourself (**A host I choose…**, beside the model).
+
+The window shows the settings of the three kinds of session side by side. As it opens it asks for a
+kind's list of models only if new sessions start as that kind, or its provider's key is stored (or
+you are signed in to it, or it needs no key); any other's, when you click **Show …'s models** in its
+column, or its tab in a narrow window. This holds for every provider below too.
 
 NanoGPT can read everything sent to a TEE or standard model. Of a private model's requests it sees
 your account, the model, when, how much and what it costs, not what was said.
@@ -162,7 +167,7 @@ when, how much and what it costs, and the instance's operator only ciphertext.
 ### The companies that run the models
 
 Each provider passes a request on to whoever runs the model: one of many hosts for an open model
-(the provider's choice, or the one you choose under **Runs on**), Anthropic for a Claude model, the
+(the provider's choice, or the one you choose beside the model), Anthropic for a Claude model, the
 TEE provider for a TEE model, Tinfoil's enclave for a private one. The app never talks to them
 itself. Each reads what it is sent, except a private model's requests, which only the attested
 enclave can open.
@@ -216,7 +221,7 @@ which keeps nothing.
 
 The app never sends anything to Anthropic but the requests of a standard session whose provider is
 Anthropic ([above](#openrouter-anthropic-or-a-provider-of-your-own-standard-sessions)), and its
-list of models when you open that profile in the window. A Claude model you choose in a standard
+list of models, once your Anthropic key is stored or when you ask for the list. A Claude model you choose in a standard
 session on NanoGPT or OpenRouter goes to that provider's Anthropic endpoint, not to Anthropic
 directly. In a session, Claude Code's own traffic to Anthropic is switched off: its
 telemetry, error reports, auto-updates, release notes, `/feedback`, `/bug` and `/share`, the
@@ -622,8 +627,8 @@ Chutes' public evidence; each instance's key binding is checked by a session, wh
 A standard session runs any model of its provider (NanoGPT, Chutes, OpenRouter, Anthropic, or an
 OpenAI-compatible or Anthropic-compatible provider of your own), **in the clear**, but a Chutes
 `-TEE` model's, which is sealed as in a TEE session on Chutes: the provider and the company that runs the model read every
-prompt, file and reply, and keep them under their own policies. A provider's host you choose under
-**Runs on** is asked for by name; NanoGPT and OpenRouter may still fall back to another host if
+prompt, file and reply, and keep them under their own policies. A provider's host you choose
+beside the model is asked for by name; NanoGPT and OpenRouter may still fall back to another host if
 it's down.
 
 - **A Claude model** you choose (`anthropic/…`) goes to the provider's Anthropic endpoint as
@@ -704,7 +709,9 @@ name isn't checked.
 
 ## The window
 
-The window is a small web page served by the app on 127.0.0.1, shown in a window of your system's
+The window is a small web page served by the app on 127.0.0.1 (a dashboard: everything it has to
+show is in sight at once on a 1920x1080 screen; a kind of session that isn't private says so there in
+the open, and an ⓘ holds only the longer explanations), shown in a window of your system's
 GTK and WebKitGTK, which keeps nothing between runs, or in your web browser. Its server does what
 the page asks only with a random token made for that run. The token is never on a command line,
 where anyone else logged in could read it: the app's window gets it in its address's fragment, and

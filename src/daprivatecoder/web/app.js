@@ -1,8 +1,9 @@
 "use strict";
-// DA Private Coder's window: what is set up (the keys, Claude Code, the commands, the editor switch),
-// the private, TEE and standard profiles' models, the hosts that run them, and their web search, the
-// enclaves' attestations, and what it cost. Every change goes through the local server (server.py),
-// which writes the same files the commands do.
+// DA Private Coder's window, a dashboard: Start and what runs now, the private, TEE and standard profiles' settings
+// side by side (provider, models, the hosts that run them, effort, context, web search), the editor's folders, what it
+// cost, the enclaves' attestations and what is set up, all in sight at once in a window large enough (style.css). What
+// a setting means is behind its ⓘ; what isn't private is always said in the open. Every change goes through the local
+// server (server.py), which writes the same files the commands do.
 
 // in the app window (app.py adds desktop=1), not a web browser; kept for a reload, as the token is
 const DESKTOP = (() => {
@@ -37,13 +38,13 @@ async function launchToken(code) {
   return data.token;
 }
 const $ = (sel) => document.querySelector(sel);
-// kept across renders, as the folder typed is: the Models tab shown (a profile), each profile's models and
+// kept across renders, as the folder typed is: the kind whose settings a narrow window shows, each profile's models and
 // the hosts listed for a model, the key whose Replace field is open, a route being chosen (and, per model,
 // whether its hosts below FP8 are left out), what is typed and not yet saved (drafts: a key, an address),
 // the actions under way (busy: not sent twice), what is being checked
 const S = { state: null, folder: "", tab: "", models: {}, modelsError: {}, hosts: {}, routeHost: {}, routeFp8: {},
   customUrl: "", setupOwn: "", replacing: "", checking: "", stopping: false, drafts: {}, busy: {}, asked: 0, shown: 0,
-  setupFirst: null, usageOpen: false, verifyOpen: null, modelsAsked: 0, modelsLoading: {}, clearAsked: "",
+  setupFirst: null, modelsAsked: 0, modelsLoading: {}, clearAsked: "",
   planStopping: false };
 // what the editor's switch runs when it runs each folder as chosen (editor.PER_FOLDER)
 const PER_FOLDER = ":folders";
@@ -145,6 +146,41 @@ async function once(name, fn) {
 
 function applyTheme(theme) {
   document.documentElement.setAttribute("data-theme", theme || "dark");
+}
+
+// ------------------------------------------------------------------ panels, and what stands behind an ⓘ
+
+// a panel of the dashboard: its heading, and a body that scrolls on its own when the window has no room for all of it
+// (kept where it was as the page is drawn again: scrollsAt)
+function panel(name, heading, ...children) {
+  const id = name.split(" ")[0];
+  return h("section", { class: `section ${name}`, id }, h("h3", {}, heading),
+    h("div", { class: "panel-body", "data-scroll": id }, ...children));
+}
+
+// what a setting or a panel means, in full, behind an ⓘ beside it: the dashboard shows what is set, and this says what it
+// does. Never the only place that says something isn't private. Each of `said` is a paragraph (`code` in backticks)
+function about(title, ...said) {
+  return h("button", { class: "about", "aria-label": `About: ${title}`, "data-about": title,
+    onclick: (e) => openAbout(e.currentTarget, title, said) }, "i");
+}
+const inWords = (text) => text.split("`").map((part, i) => (i % 2 ? h("code", {}, part) : part));
+function openAbout(at, title, said) {
+  const box = $("#about");
+  if (!box.classList.contains("hidden") && box.dataset.about === title) return closeAbout();
+  box.dataset.about = title;
+  box.replaceChildren(h("b", {}, title), ...said.filter(Boolean).map((text) => h("p", {}, ...inWords(text))));
+  box.classList.remove("hidden");
+  // under its ⓘ, or above it where there is no room, and never off the window's edge
+  const by = at.getBoundingClientRect(), edge = 8;
+  const under = by.bottom + 6 + box.offsetHeight <= innerHeight - edge;
+  box.style.left = `${Math.max(edge, Math.min(by.left, innerWidth - box.offsetWidth - edge))}px`;
+  box.style.top = `${Math.max(edge, under ? by.bottom + 6 : by.top - box.offsetHeight - 6)}px`;
+  box.scrollTop = 0;
+  box.focus({ preventScroll: true });
+}
+function closeAbout() {
+  $("#about").classList.add("hidden");
 }
 
 // a total in cents; one request's cost to a hundredth of a cent (most cost less than one)
@@ -255,19 +291,35 @@ function kindSummary(st, kind) {
     + `effort ${e(p.reasoning)}${checks} · web search ${SEARCHES[p.web_search] || p.web_search}`;
 }
 
-function warningOf(st, kind) {
-  if (kind === "tee" && serviceOf(st, kind) === "chutes") return h("div", { class: "warnbox" }, h("b", {}, "Partial privacy. "),
-    "That only the model can read your text rests on software Chutes signs: the program that makes and holds the key "
-    + "(Chutes' aegis library, a closed binary) is admitted by Chutes' signature, not measured, and the list of measured "
-    + "images is Chutes' own. Chutes sees your account, the model, timing and sizes. A session that began with the "
-    + "highest privacy (Private) never moves here.");
-  if (kind === "tee") return h("div", { class: "warnbox" }, h("b", {}, "Not end-to-end encrypted. "),
-    "NanoGPT can read every prompt, file and reply. The enclave only hides them from the company running the model. "
-    + "To hide them from NanoGPT too, choose Private.");
-  if (kind === "standard") return h("div", { class: "warnbox" }, h("b", {}, "Not private. "),
-    `${providerName(st, "standard")} and the company running the model can read every prompt, file and reply, `
-    + "and keep them under their own policies.");
+// What a kind of session gives away: its name and what it means, said in the open where the kind is chosen; `more`
+// behind the ⓘ with the rest
+function warningSaid(st, kind) {
+  if (kind === "tee" && serviceOf(st, kind) === "chutes") return { name: "Partial privacy.",
+    said: "That only the model can read your text rests on software Chutes signs. Chutes sees your account, the model, "
+      + "timing and sizes.",
+    more: "The program that makes and holds the key (Chutes' aegis library, a closed binary) is admitted by Chutes' "
+      + "signature, not measured, and the list of measured images is Chutes' own. A session that began with the highest "
+      + "privacy (Private) never moves here." };
+  if (kind === "tee") return { name: "Not end-to-end encrypted.",
+    said: "NanoGPT can read every prompt, file and reply. The enclave only hides them from the company running the model.",
+    more: "To hide them from NanoGPT too, choose Private." };
+  if (kind === "standard") return { name: "Not private.",
+    said: `${providerName(st, "standard")} and the company running the model can read every prompt, file and reply, `
+      + "and keep them under their own policies." };
   return null;
+}
+function warningOf(st, kind) {
+  const w = warningSaid(st, kind);
+  return w && h("div", { class: "warnbox" }, h("b", {}, `${w.name} `), w.said);
+}
+
+// who can read what a session of `kind` sends, in a few words: a row of its own over the settings (leadOf and
+// warningSaid say it in full)
+function readers(st, kind) {
+  if (kind === "private") return "Only the verified enclave";
+  if (kind === "tee") return serviceOf(st, kind) === "chutes" ? "Only the model's instance, on Chutes' word"
+    : "NanoGPT; not the company running the model";
+  return `${providerName(st, kind)} and the company running the model`;
 }
 
 // The models of a kind's profile its provider's list doesn't have, once that list is there: a provider changed in
@@ -288,10 +340,10 @@ function notReady(st, kind) {
   if (st.config_error) return "Can't start yet: the settings file has an error, shown at the top of the window.";
   if (!st.claude.path) return "Can't start yet: Claude Code wasn't found. See Setup.";
   if (((st.provider_keys || {})[kind] || {}).signs_in) {
-    return `Can't start yet: sign in to your Tinfoil plan under Settings (the ${KINDS[kind].label} tab).`;
+    return `Can't start yet: sign in to your Tinfoil plan under Settings (${KINDS[kind].label}).`;
   }
   if ((st.provider_keys || {})[kind]) {
-    return `Can't start yet: add your ${providerName(st, kind)} API key under Settings (the ${KINDS[kind].label} tab).`;
+    return `Can't start yet: add your ${providerName(st, kind)} API key under Settings (${KINDS[kind].label}).`;
   }
   return "Can't start yet: add your NanoGPT API key in Setup.";
 }
@@ -303,8 +355,8 @@ function seg(current, pick) {
     onclick: () => pick(k) }, KINDS[k].label)));
 }
 
-// tabs, one selected: which kind's settings are shown (Settings), drawn unlike seg's buttons, which choose
-// what new sessions start as: the two were alike, and one of them changed nothing but the view
+// tabs, one selected: which kind's settings a narrow window shows (a wide one shows all three side by side), drawn unlike
+// seg's buttons, which choose what new sessions start as: the two were alike, and one of them changed nothing but the view
 function tabs(current, pick) {
   return h("div", { class: "tabs", role: "tablist" }, SESSIONS.map((k) => h("button", {
     class: `tab kind-${k}${k === current ? " on" : ""}`, role: "tab", "aria-selected": k === current ? "true" : "false",
@@ -334,13 +386,45 @@ function renderTop(st) {
   $("#banner").classList.toggle("hidden", !notes.length);
 }
 
+// the top bar's own controls: the colours, the version, and what Quit does
+function renderBar(st) {
+  $("#version").textContent = st.version;
+  $("#theme").value = st.theme || "dark";
+  $("#quit-btn").title = `Stops every session using DA Private Coder at its next request. ${closingSaid(st)}`;
+}
+// what closing the window does: in the tray, DA Private Coder is still open and its sessions go on
+const closingSaid = (st) => (st.tray ? "Closing the window keeps it running, in the tray."
+  : DESKTOP ? "Closing the window quits it too." : "");
+$("#theme").addEventListener("change", (e) => {
+  // kept in the state the page is drawn from, too: drawn again before it was saved, the page took the colours back
+  // (until Nov 2026)
+  if (!S.state) return;
+  S.state.theme = e.target.value; applyTheme(e.target.value);
+  act("POST", "/api/theme", { theme: e.target.value }, "Saved.");
+});
+// a second click while sessions run on it: it stands in the top bar now, where a slip would stop them all
+$("#quit-btn").addEventListener("click", (e) => {
+  const button = e.currentTarget;
+  const n = ((S.state && S.state.sessions) || []).length;
+  if (n && !button.dataset.sure) {
+    button.dataset.sure = "1"; button.textContent = `Click again: stops ${n} session${n === 1 ? "" : "s"}`;
+    setTimeout(() => { delete button.dataset.sure; button.textContent = "Quit"; }, 4000);
+    return;
+  }
+  guarded(async () => {
+    await api("POST", "/api/quit", {});
+    clearInterval(looking);
+    document.body.replaceChildren(h("p", { class: "lead gone" }, "DA Private Coder has quit. Sessions that were using it stop "
+      + "at their next request; open DA Private Coder again to continue them. Normal Claude Code isn't affected."));
+  });
+});
+
 // ------------------------------------------------------------------ start
 
 function startSection(st) {
   const kind = st.start;
   const why = notReady(st, kind);
-  // its list of models is what says which of its models its provider doesn't have (unlisted): asked for here too, not
-  // only for the tab shown in Settings, which stops following Start's kind once a tab is picked
+  // its list of models is what says which of its models its provider doesn't have (unlisted)
   wantModels(kind);
   const opening = Object.keys(S.busy).some((k) => k.startsWith("open"));
   const open = (f) => once("open", () => act("POST", "/api/open", { folder: f, profile: kind },
@@ -352,7 +436,7 @@ function startSection(st) {
     + `now uses ${kindModels(kind)}. `
     + "If a conversation was already open there, start a new one."));
   const editorsHere = (st.editors || []).filter((e) => e.opens && e.state !== "other");
-  const folder = h("input", { type: "text", class: "mono folder", value: S.folder,
+  const folder = h("input", { type: "text", class: "mono folder", value: S.folder, "data-key": "start.folder", "aria-label": "Project folder",
     placeholder: st.can_choose_folder ? "Project folder: type its path, or Choose…" : "Project folder: type its path",
     oninput: (e) => { S.folder = e.target.value; },
     onkeydown: (e) => { if (e.key === "Enter" && !why) open(S.folder); } });
@@ -361,17 +445,17 @@ function startSection(st) {
     // otherwise its first "/" is drawn at its end; a click puts it in the folder field
     h("span", { class: "path link", title: `${f}\nClick to choose it, then open it with a button above.`,
       onclick: () => { S.folder = f; render(); } }, h("bdi", { dir: "ltr" }, f)),
-    h("button", { class: "small", disabled: Boolean(why) || opening, onclick: () => open(f) }, "Open in terminal"),
+    h("button", { class: "small", title: `Open in a terminal, on ${kindModels(kind)}`, disabled: Boolean(why) || opening,
+      onclick: () => open(f) }, "Terminal"),
     h("button", { class: "small ghost", title: "Remove from this list", onclick: () => act("POST", "/api/forget", { folder: f }) }, "×")));
   const installed = st.commands["claude-private"].state === "current";
   const command = kind === "private" ? "claude-private" : `daprivatecoder claude --profile ${kind}`;
-  return h("div", { class: `section start ${kind}` },
-    h("h3", {}, "Start Claude Code", chipOf(kind)),
-    seg(kind, (pick) => { if (pick !== kind) act("POST", "/api/start", { session: pick }); }),
-    leadOf(st, kind) ? h("p", { class: "lead" }, leadOf(st, kind)) : null,
-    // what it runs, where it starts: changed in its settings, below
+  return panel(`start ${kind}`, "Start Claude Code",
+    h("div", { class: "row kind" }, seg(kind, (pick) => { if (pick !== kind) act("POST", "/api/start", { session: pick }); }),
+      h("span", { class: "mark-of" }, chipOf(kind), aboutKind(st, kind))),
+    // what it runs, where its settings aren't in sight beside it (a narrow window): changed there
     // with the settings file in error there are no settings to go to: Change… did nothing
-    st.config ? h("div", { class: "summary row" }, h("span", { class: "small" }, kindSummary(st, kind)),
+    st.config ? h("div", { class: "summary row narrow-only" }, h("span", { class: "small" }, kindSummary(st, kind)),
       h("button", { class: "small ghost", onclick: () => {
         // at once while its list is still to come: the page drawn again as it arrives stopped a smooth scroll where
         // it was, and the first Change… didn't reach Settings (until Nov 2026)
@@ -381,24 +465,31 @@ function startSection(st) {
         if (at) at.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
       } }, "Change…")) : null,
     unlisted(st, kind).length ? h("div", { class: "warnbox" }, `Not listed by ${providerName(st, kind)}: `
-      + `${unlisted(st, kind).map((m) => shortModel(m, kind)).join(", ")}. Choose its models in Settings (Change…).`) : null,
+      + `${unlisted(st, kind).map((m) => shortModel(m, kind)).join(", ")}. Choose its models in Settings.`) : null,
     warningOf(st, kind),
-    h("div", { class: "row" }, folder,
+    h("div", { class: "row spaced" }, folder,
       // one chooser at a time: a double click opened two, one over the other
       st.can_choose_folder ? h("button", { onclick: () => once("choose", () => guarded(async () => {
         const { folder: picked } = await api("POST", "/api/choose-folder", { start: S.folder });
         if (picked) { S.folder = picked; render(); }
       })) }, "Choose…") : null),
-    h("div", { class: "row" },
-      h("button", { class: kind, disabled: Boolean(why) || opening, onclick: () => open(S.folder) }, "Open in a terminal"),
+    h("div", { class: "row" }, h("span", { class: "small muted" }, "Open in"),
+      h("button", { class: kind, disabled: Boolean(why) || opening, title: `Claude Code in a terminal, on ${kindModels(kind)}`,
+        onclick: () => open(S.folder) }, "Terminal"),
       ...editorsHere.map((e) => h("button", { class: kind, disabled: Boolean(why) || opening,
         title: `Opens the folder in ${e.name}, with Claude Code there on ${kindModels(kind)}. `
           + `This turns DA Private Coder on in ${e.name}; other folders aren't affected.`,
-        onclick: () => openIn(e, S.folder) }, `Open in ${e.name}`))),
-    why ? h("div", { class: "small muted" }, why) : null,
-    recent.length ? h("div", { class: "recent" }, h("div", { class: "small muted" }, "Recent folders"), recent) : null,
-    installed && st.commands_on_path ? h("div", { class: "small muted spaced" }, "In a terminal, ", h("code", {}, command),
-      ` starts a ${KINDS[kind].label} session in the current folder. Plain `, h("code", {}, "claude"), " is unaffected.") : null);
+        onclick: () => openIn(e, S.folder) }, e.name))),
+    why ? h("div", { class: "small bad-text" }, why) : null,
+    recent.length ? h("div", { class: "recent", "data-scroll": "recent" }, recent) : null,
+    installed && st.commands_on_path ? h("div", { class: "small muted spaced" }, "In a terminal: ", h("code", {}, command)) : null);
+}
+
+// what a kind of session is, in full, behind the ⓘ beside its name: how its requests travel, what that gives away, and
+// what its provider's list of models and prices is
+function aboutKind(st, kind) {
+  const w = warningSaid(st, kind);
+  return about(`${KINDS[kind].label} sessions`, leadOf(st, kind), w && `${w.name} ${w.said} ${w.more || ""}`, st.config ? listSaid(st, kind) : "");
 }
 
 // ------------------------------------------------------------------ setup
@@ -422,7 +513,7 @@ function keyControls(slot, state, provider, label, said, profile) {
   const draft = `key:${slot}`;
   const saveKey = () => act("POST", "/api/key", { key: keyInput.value, provider, profile }, said)
     .then((done) => { if (done) { delete S.drafts[draft]; if (S.replacing === slot) S.replacing = ""; listsAgain(); render(); } });
-  const keyInput = h("input", { type: "password", placeholder: `Paste your ${label} API key`, autocomplete: "off",
+  const keyInput = h("input", { type: "password", placeholder: `Paste your ${label} API key`, autocomplete: "off", "data-key": draft,
     value: S.drafts[draft] || "", oninput: (e) => { S.drafts[draft] = e.target.value; },
     onkeydown: (e) => { if (e.key === "Enter") saveKey(); } });
   const saveButton = h("button", { class: "primary small", onclick: saveKey }, "Save");
@@ -536,14 +627,14 @@ function setupSection(st) {
   if (!needsSetup(st) && !S.setupOwn) {
     const nano = keyControls("nanogpt", k, "nanogpt", "NanoGPT", "The key is stored in your keyring.");
     const keyRow = check(nano.stored || "optional", "NanoGPT API key",
-      nano.stored ? `Stored in your keyring (ending ${k.ending}). Used by web search and by sessions on NanoGPT.`
+      nano.stored ? `Ending ${k.ending}`
         : k.error || `${searchNeedsNanogpt()} Sessions on NanoGPT need it too.`, ...nano.controls);
     if (nano.extra) keyRow.querySelector(".body").append(nano.extra);
-    return h("div", { class: "section" }, h("h3", {}, "Setup"), keyRow, ...setupRest(st));
+    return panel("setup", "Setup", keyRow, ...setupRest(st));
   }
   const chosen = st.setup || "nanogpt";
   const pickRow = h("div", { class: "model-row" }, h("label", {}, "Provider"),
-    h("select", { onchange: (e) => {
+    h("select", { "data-key": "setup.provider", "aria-label": "Setup's provider", onchange: (e) => {
       const v = e.target.value;
       if (PROVIDERS[v].own) { S.setupOwn = v; render(); }
       else {
@@ -563,6 +654,7 @@ function setupSection(st) {
         S.setupOwn = ""; delete S.drafts.setupUrl; render();
       });
     const url = h("input", { type: "text", class: "mono", placeholder: spec.placeholder, value: S.drafts.setupUrl || "",
+      "data-key": "setup.url", "aria-label": "The provider's address",
       oninput: (e) => { S.drafts.setupUrl = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") go(); } });
     rows.push(h("div", { class: "model-row" }, h("label", {}, "Address"), h("div", { class: "row" }, url,
       h("button", { class: "small primary", onclick: go }, "Save"))));
@@ -592,7 +684,7 @@ function setupSection(st) {
     rows.push(keyRow);
     keyRow = searchRow;
   }
-  return h("div", { class: "section" }, h("h3", {}, "Setup"), ...rows, keyRow, ...setupRest(st));
+  return panel("setup", "Setup", ...rows, keyRow, ...setupRest(st));
 }
 
 // What Setup's provider, once saved, did: the kind it set runs on it, and that kind's list of models is its provider's
@@ -612,10 +704,10 @@ function setupDone(st, provider) {
     .map((k, i) => `${KINDS[k].label} sessions ${i ? "" : "still run "}on ${providerName(st, k)}`);
   if (!elsewhere.length) return "NanoGPT is set up.";
   const said = elsewhere.length > 1 ? `${elsewhere.slice(0, -1).join(", ")} and ${elsewhere[elsewhere.length - 1]}` : elsewhere[0];
-  return `NanoGPT is set up. ${said}: change that in Settings, in each kind's tab.`;
+  return `NanoGPT is set up. ${said}: change that in Settings.`;
 }
 
-// Setup's rows that aren't a key: Claude Code, the terminal commands, and an editor not found
+// Setup's rows that aren't a key: Claude Code, the terminal commands, an editor not found, and where the app's files are
 function setupRest(st) {
   const claude = check(Boolean(st.claude.path), "Claude Code",
     st.claude.path ? h("span", { class: "mono" }, st.claude.path) : st.claude.error);
@@ -626,19 +718,20 @@ function setupRest(st) {
   // only for typing them in a terminal: this window runs the app itself, and the editor's switch puts
   // what it runs in place when it's turned on
   const commandsRow = check(allIn || "optional", "Terminal commands",
-    allIn ? (st.commands_on_path ? "Installed in ~/.local/bin. Type claude-private in any terminal for a Private session."
-      : "Installed in ~/.local/bin, but that folder isn't on your PATH. Add it to your PATH to type "
-        + "claude-private and daprivatecoder in a terminal.")
+    allIn ? (st.commands_on_path ? "claude-private, daprivatecoder"
+      : "In ~/.local/bin, but that folder isn't on your PATH: add it to type claude-private and daprivatecoder.")
       : taken.length ? `${taken.join(", ")} already exists and belongs to another program, so it was left alone.`
-        : "Optional. Adds the claude-private and daprivatecoder commands to ~/.local/bin, so you can start sessions "
-          + "from any terminal. Nothing in this window needs them.",
+        : "Optional: puts claude-private and daprivatecoder in ~/.local/bin, to start sessions from any terminal.",
     allIn ? null : h("button", { class: "small", onclick: () => act("POST", "/api/commands", {}, "Installed.") }, "Install"));
 
   // with no editor, nothing else says so: the editor's own section isn't shown
   const noEditor = st.editors.length ? null
     : check("optional", "Claude Code in your editor", "VSCodium and VS Code weren't found. Use a terminal instead.");
 
-  return [claude, commandsRow, noEditor];
+  const file = (label, path) => h("div", {}, `${label}: `, h("span", { class: "mono" }, path));
+  return [claude, commandsRow, noEditor, h("div", { class: "paths" },
+    st.config ? file("Settings", st.config.path) : null, file("Request log", st.usage.log),
+    closingSaid(st) ? h("div", {}, closingSaid(st)) : null)];
 }
 
 // ------------------------------------------------------------------ each profile's models, and the hosts that run them
@@ -653,7 +746,7 @@ const ROUTES = {
   nanogpt: ["auto", "speed", "latency", "throughput", "price", "host"],
   openrouter: ["auto", "latency", "throughput", "price", "host"],
 };
-const ROUTE_LABELS = { speed: "Fastest overall", latency: "Fastest to start answering", throughput: "Fastest writing",
+const ROUTE_LABELS = { auto: "Any host", speed: "Fastest overall", latency: "Fastest to start answering", throughput: "Fastest writing",
   price: "Cheapest", host: "A host I choose…" };
 
 // without "private/" or "TEE/" in their own lists: every model there is one, and the label then fits
@@ -673,8 +766,9 @@ async function loadHosts(profile, model) {
   render();
 }
 
-// which of the provider's hosts runs `model`: its own choice, a priority, or a host the user picks
-function routeRow(st, tab, p, model) {
+// which of the provider's hosts runs `model`: its own choice, a priority, or a host the user picks. Two parts: the list
+// beside the model, and what a choice other than its own needs under it (the host, FP8), or null
+function routePicks(st, tab, p, model) {
   const list = S.models[tab] || [];
   const info = list.find((m) => m.id === model);
   if (!ROUTES[p.provider] || !info || !info.routable) return null;
@@ -684,8 +778,9 @@ function routeRow(st, tab, p, model) {
   const save = (r) => act("POST", "/api/route", { profile: tab, model, route: r },
     r && p.provider === "nanogpt" ? "Saved: paid per use, even if a subscription includes the model." : "Saved.")
     .then((done) => { if (done) delete S.routeHost[model]; });
-  const auto = p.provider === "nanogpt" ? "NanoGPT's own choice (what a subscription covers)" : "OpenRouter's own choice";
-  const priority = h("select", { onchange: (e) => {
+  const priority = h("select", { class: "route", title: `Which of ${providerSaid(p.provider)}'s hosts runs this model. Any host: `
+    + (p.provider === "nanogpt" ? "NanoGPT's own choice, which is what a subscription covers" : "OpenRouter's own choice"), "aria-label": `Host for ${model}`,
+    "data-key": `${tab}.route.${model}`, onchange: (e) => {
     const v = e.target.value;
     // another choice than a host: no longer choosing one, before the page is drawn with what was saved (taken back
     // only after it, the list went back to "A host I choose…" over a priority just saved: until Dec 2026)
@@ -694,8 +789,8 @@ function routeRow(st, tab, p, model) {
     else if (v === "host") { S.routeHost[model] = true; if (!S.hosts[model]) loadHosts(tab, model); else render(); }
     else save({ priority: v, fp8 });
   } }, ROUTES[p.provider].map((v) => h("option", { value: v, selected: v === (choosing ? "host" : route ? route.priority : "auto") },
-    v === "auto" ? auto : ROUTE_LABELS[v])));
-  const parts = [priority];
+    ROUTE_LABELS[v])));
+  const parts = [];
   if (choosing) {
     const listed = S.hosts[model];
     if (!listed) { S.hosts[model] = { loading: true }; setTimeout(() => loadHosts(tab, model), 0); }   // not while drawing
@@ -707,7 +802,7 @@ function routeRow(st, tab, p, model) {
       }
       const speed = (x) => x.tokens_per_second ? ` · ${Math.round(x.tokens_per_second)} tok/s` : "";
       const cost = (x) => x.input !== null && x.input !== undefined ? ` · $${price(x.input)} / $${price(x.output)}` : "";
-      parts.push(h("select", { onchange: (e) => {
+      parts.push(h("select", { "aria-label": `The host that runs ${model}`, "data-key": `${tab}.host.${model}`, onchange: (e) => {
         const x = listed.hosts.find((y) => y.id === e.target.value);
         if (x) save({ priority: "host", host: x.id, host_name: x.name, fp8 });
       } }, [h("option", { value: "", selected: !(route && route.host) }, hosts.length ? "Choose the host…" : "No host listed")]
@@ -716,82 +811,63 @@ function routeRow(st, tab, p, model) {
     } else parts.push(h("span", { class: "small muted" }, listed && listed.error ? listed.error : "Loading hosts…"));
   }
   if (route || choosing) parts.push(h("label", { class: "small muted tick", title: "Leave out hosts that run it below FP8 precision, or don't say" },
-    h("input", { type: "checkbox", checked: fp8,
+    h("input", { type: "checkbox", checked: fp8, "data-key": `${tab}.fp8.${model}`,
       onchange: (e) => { if (route) save({ ...route, fp8: e.target.checked }); else { S.routeFp8[model] = e.target.checked; render(); } } }),
     "FP8 or better"));
-  return h("div", { class: "model-row route" }, h("label", {}, "Runs on"), h("div", { class: "row" }, ...parts));
+  return [priority, parts.length ? h("div", { class: "row host" }, ...parts) : null];
 }
 
-// where Claude Code compacts the conversation (config.CONTEXTS), and a model that holds less than that
+// where Claude Code compacts the conversation (config.CONTEXTS)
 const CONTEXTS = [[200000, "200K"], [400000, "400K"], [1000000, "1M"]];
-function contextRows(tab, p, save) {
-  const smallest = (S.models[tab] || []).filter((m) => [p.model, p.opus_model, p.fast_model].includes(m.id) && m.context)
-    .reduce((least, m) => Math.min(least, m.context), Infinity);
-  return [h("div", { class: "model-row" }, h("label", {}, "Context"),
-    h("select", { onchange: (e) => save({ context: Number(e.target.value) }, "Saved. New sessions use it.") },
-      CONTEXTS.map(([v, l]) => h("option", { value: String(v), selected: p.context === v }, l)))),
-  h("div", { class: "model-row" }, h("span", {}), h("div", { class: "small muted" },
-    "When a conversation reaches this size, Claude Code summarises it and carries on. Every request resends the whole "
-    + "conversation, so a larger size costs more per request, even with caching: at 1M, about $0.30 per GLM-5.3 request. "
-    + "200K is Claude Code's default for these models.",
-    smallest < p.context ? h("div", { class: "warnbox" }, `One of these models holds only ${Math.round(smallest / 1000)}K, `
-      + "so its requests would fail before Claude Code summarises.") : null))];
-}
 
 // the providers a session of `kind` can take (PROVIDERS' kinds), in the list's order
 const providersFor = (kind) => Object.keys(PROVIDERS).filter((v) => PROVIDERS[v].kinds.includes(kind));
 
-// a profile's provider, where its kind can take more than one (a standard one: NanoGPT, OpenRouter, or an endpoint
-// of your own), and its key
-function providerRows(st, tab, p, save) {
-  const offered = providersFor(p.kind);
-  if (offered.length < 2) return [];
+// a kind's provider (its list, and for one of your own its address), and its key or sign-in: two cells of its column
+function providerCells(st, tab, p, save) {
   // one of your own being given its address (S.customUrl), before it is saved: shown as chosen
-  const choosing = S.customUrl && PROVIDERS[S.customUrl] && PROVIDERS[S.customUrl].own ? S.customUrl : "";
+  const choosing = S.tab === tab && S.customUrl && PROVIDERS[S.customUrl] && PROVIDERS[S.customUrl].own ? S.customUrl : "";
   const shownNow = choosing || p.provider;
   const spec = PROVIDERS[shownNow] || {};
   const label = KINDS[p.kind].label;
-  const pick = h("select", { onchange: (e) => {
+  const pick = h("select", { "data-key": `${tab}.provider`, "aria-label": `Provider, ${label} sessions`, onchange: (e) => {
     const v = e.target.value;
     // one of your own needs its address first: asked, then saved with it
-    if (PROVIDERS[v].own && v !== p.provider) { S.customUrl = v; delete S.drafts.url; render(); }
+    if (PROVIDERS[v].own && v !== p.provider) { S.tab = tab; S.customUrl = v; delete S.drafts.url; render(); }
     else { S.customUrl = ""; save({ provider: v }, `Saved. ${label} sessions now use ${PROVIDERS[v].name}.`); }
-  } }, offered.map((v) => h("option", { value: v, selected: v === shownNow }, PROVIDERS[v].label)));
-  const rows = [h("div", { class: "model-row" }, h("label", {}, "Provider"), pick)];
+  } }, providersFor(p.kind).map((v) => h("option", { value: v, selected: v === shownNow }, PROVIDERS[v].label)));
+  const provider = [pick], key = [];
   if (spec.own) {
     const url = h("input", { type: "text", class: "mono", value: S.drafts.url ?? (choosing ? "" : p.base_url || ""),
+      "data-key": `${tab}.url`, "aria-label": `The address of your provider, ${label} sessions`,
+      title: `${spec.address} It must be https, except on this computer or your local network. `
+        + "A user name and password in it are kept in your keyring, not in the settings file.",
       placeholder: spec.placeholder, oninput: (e) => { S.drafts.url = e.target.value; },
       onkeydown: (e) => { if (e.key === "Enter") go(); } });
     const go = () => save({ provider: shownNow, base_url: url.value.trim() }, `Saved. ${label} sessions now use it.`)
-      .then((done) => { if (done) { S.customUrl = ""; delete S.drafts.url; render(); } });      // its API key row, now
-    rows.push(h("div", { class: "model-row" }, h("label", {}, "Address"), h("div", { class: "row" }, url,
-      h("button", { class: "small primary", onclick: go }, "Save"))),
-      h("div", { class: "model-row" }, h("span", {}), h("div", { class: "small muted" },
-        `${spec.address} It must be https, except on this computer or your local network. `
-        + "A user name and password in it are kept in your keyring, not in the settings file.")));
+      .then((done) => { if (done) { S.customUrl = ""; delete S.drafts.url; render(); } });      // its API key, now
+    provider.push(h("div", { class: "row" }, url, h("button", { class: "small primary", onclick: go }, "Save")));
   }
   const pk = (st.provider_keys || {})[tab];
+  const said = (text) => h("span", { class: "small muted" }, text);
   if (pk && pk.signs_in) {
     const plan = planControls(pk);
-    rows.push(h("div", { class: "model-row" }, h("label", {}, "Your plan"), h("div", { class: "col" },
-      h("div", { class: "row" }, plan.stored ? h("span", { class: "small muted" }, "Signed in") : null, ...plan.controls),
-      plan.extra, h("div", { class: "small muted" }, "Sessions use your Pro or Ultra plan's allowance. Once it is used up "
-        + "they stop and say when it resets: nothing is charged to API credits. While a session runs, other programs on "
-        + "this computer could use your plan through Tinfoil's proxy."))));
+    key.push(h("div", { class: "row" }, plan.stored ? said("Signed in to your plan") : null, ...plan.controls,
+      about("Your Tinfoil plan", "Sessions use your Pro or Ultra plan's allowance. Once it is used up they stop and say when "
+        + "it resets: nothing is charged to API credits.", "While a session runs, other programs on this computer could use "
+        + "your plan through Tinfoil's proxy.")), plan.extra);
   } else if (pk && !choosing) {
     const own = Boolean(PROVIDERS[p.provider] && PROVIDERS[p.provider].own);
     const keys = keyControls(`provider:${tab}:${p.provider}`, pk, p.provider, keyName(p.provider), "The key is stored in your keyring.", tab);
-    rows.push(h("div", { class: "model-row" }, h("label", {}, "API key"), h("div", { class: "col" },
-      h("div", { class: "row" }, keys.stored ? h("span", { class: "small muted" }, `Stored (ending ${pk.ending})`) : null,
-        ...keys.controls),
-      keys.extra, !keys.stored && own ? h("div", { class: "small muted" }, "Only if the provider needs one.") : null)));
-    const clear = inTheClear(pk, p.provider, tab);
-    if (clear) rows.push(h("div", { class: "model-row" }, h("span", {}), clear));
-    // a saved key held to the address it was stored for, not this one (creds.KeyElsewhere): it says which, and the
-    // field above takes a key for this one
-    if (pk.error) rows.push(h("div", { class: "model-row" }, h("span", {}), h("div", { class: "warnbox" }, pk.error)));
+    key.push(h("div", { class: "row" }, keys.stored ? said(`Ending ${pk.ending}`) : null, ...keys.controls),
+      keys.extra, !keys.stored && own ? said("Only if the provider needs one.") : null, inTheClear(pk, p.provider, tab),
+      // a saved key held to the address it was stored for, not this one (creds.KeyElsewhere): it says which, and the
+      // field above takes a key for this one
+      pk.error ? h("div", { class: "warnbox" }, pk.error) : null);
+  } else if (p.provider === "nanogpt" && !choosing) {
+    key.push(st.key.stored ? said(`Your NanoGPT key, ending ${st.key.ending}`) : h("span", { class: "small warn-text" }, "None yet: add your NanoGPT key in Setup"));
   }
-  return rows;
+  return { provider, key };
 }
 
 // A key that would go over plain http to another machine on your network (creds.py, the cross-app standard): asked
@@ -814,7 +890,9 @@ function inTheClear(pk, provider, profile) {
       h("div", { class: "row" }, no, h("button", { class: "small standard", onclick: () => answer(true,
         "The key is sent there unencrypted from now on.") }, "Send it unencrypted")));
   }
-  S.clearAsked = "";                    // answered: asked again (Ask me again), it takes the focus again
+  // answered: asked again (Ask me again), it takes the focus again. This kind's question alone: the three kinds are drawn
+  // together, and one with nothing to ask took back that another's had been asked
+  if (S.clearAsked.startsWith(`${profile}:`)) S.clearAsked = "";
   if (pk.in_the_clear === "declined") {
     return h("div", { class: "small muted" }, `The saved key isn't sent to ${where} over plain http (you said no). `,
       h("button", { class: "small ghost", onclick: () => answer(null) }, "Ask me again"));
@@ -826,93 +904,141 @@ function inTheClear(pk, provider, profile) {
   return null;
 }
 
-function modelsSection(st) {
-  const tab = S.tab || st.start;
-  const p = st.config && st.config.profiles[tab];
-  if (!p) return null;
+// what a kind's list of models is, and what its prices mean
+function listSaid(st, tab) {
+  const p = st.config.profiles[tab];
+  if (!p) return "";
+  const prices = "Prices are per million tokens: input / cached input / output";
+  const sealedBy = serviceOf(st, tab);
+  if (sealedBy === "tinfoil") return `Tinfoil's models, every one end-to-end encrypted, post-quantum. ${prices}, as Tinfoil lists them`
+    + (PROVIDERS[p.provider] && PROVIDERS[p.provider].signsIn ? " for API use: on your plan you aren't charged them." : ".");
+  if (sealedBy === "chutes") return tab === "tee" ? `Chutes' -TEE models, every one end-to-end encrypted (partial privacy). ${prices}.`
+    : "Chutes' models that support tool calls: its -TEE ones (marked 🔐) end-to-end encrypted with partial privacy, the "
+      + `others in the clear. ${prices}.`;
+  if (tab === "private") return `${prices}, including NanoGPT's 5% Private Mode markup.`;
+  if (tab === "tee") return `${prices}.`;
+  return `${providerName(st, tab)}'s models that support tool calls.${PROVIDERS[p.provider] && PROVIDERS[p.provider].prices ? ` ${prices}.` : ""}`
+    + (p.provider === "nanogpt" ? " When NanoGPT chooses the host, your subscription covers the models it includes; "
+      + "a host you choose is always paid per use." : "");
+}
+
+// whether a kind's list of models is asked for as the window shows it: the kind new sessions are, one whose key is there
+// (its provider is one you use), and one picked in a narrow window. The others' only when asked (Show its models): all
+// three kinds are in sight at once, and a provider you have nothing with isn't connected to for that
+const asksList = (st, kind) => kind === st.start || kind === S.tab || Boolean((st.ready || {})[kind]);
+
+// Settings' rows: what each is called, and what stands behind its ⓘ
+const ROWS = [
+  ["readers", "Who can read it"],
+  ["provider", "Provider"],
+  ["key", "Key"],
+  ...ROLES.map(([key, label, hint]) => [key, label, `${hint}.`]),
+  // where each session's effort starts: Claude Code's own (the editor's Effort, /effort) changes it in a session, and the
+  // model runs at whatever Claude Code says (proxy.py)
+  ["reasoning", "Effort", "How much the models think at the start of each session. During a session, Claude Code's own Effort "
+    + "setting (or `/effort`) changes it.", "Medium is the default for Private sessions, Low for the others: in a test of GLM-5.3 on "
+    + "four coding tasks, High gave the same results as Low and took about four times as long.", "A model without the chosen "
+    + "level uses the nearest one it has. The private GLM, Kimi and DeepSeek models have no medium: it runs as high."],
+  // auto mode's checks of each action: their own effort (proxy.is_auto_mode_check), Claude Code's doesn't reach them
+  ["check_effort", "Checks", "How much the Default model thinks when it checks an action in auto mode, before the action runs. "
+    + "Claude Code's own Effort doesn't change it.", "On an Anthropic-compatible provider, Claude Code's requests go as they are, "
+    + "and this setting isn't used."],
+  ["context", "Context", "When a conversation reaches this size, Claude Code summarises it and carries on. 200K is Claude Code's "
+    + "default for these models.", "Every request resends the whole conversation, so a larger size costs more per request, even "
+    + "with caching: at 1M, about $0.30 per GLM-5.3 request."],
+  ["web_search", "Web search", "Claude Code's built-in search goes through Anthropic, so DA Private Coder replaces it with a search "
+    + "through NanoGPT. Claude Code asks you before each search, and a search that names this computer or contains a secret is "
+    + "blocked. No search is end-to-end encrypted.",
+    "Linkup doesn't store searches (zero data retention), and a search never falls back to another provider. Fewer results. "
+    + "NanoGPT and Linkup can still read each search.",
+    "Perplexity (answers) and Kagi (finding sites) give the best results. Not zero data retention: NanoGPT and the search "
+    + "provider can read each search, and the provider keeps it under its own policy.",
+    "With web search off, Claude Code can still fetch a page if you give it the address."],
+];
+const SEARCH_CHOICES = [["zero-retention", "Linkup (keeps nothing)"], ["best", "Perplexity and Kagi (may keep searches)"], ["off", "Off"]];
+const LEVELS = [["low", "Low (fastest)"], ["medium", "Medium"], ["high", "High (slow)"], ["max", "Max (slowest)"]];
+
+// one kind's settings, by row (ROWS), and `notes`: what is wrong with them, or not private in them, said in the open
+function kindSettings(st, tab) {
+  const p = st.config.profiles[tab];
+  const kindIs = KINDS[tab].label;
   const save = (fields, said = "Saved. New sessions use it.") => act("POST", "/api/profile", { profile: tab, fields }, said)
     .then((done) => {
       // the list before is another provider's: not shown meanwhile as this one's
       if (done && ("provider" in fields || "base_url" in fields)) { S.hosts = {}; delete S.models[tab]; loadModels(tab, true); render(); }
       return done;
     });
-  wantModels(tab);
+  if (asksList(st, tab)) wantModels(tab);
   const list = S.models[tab] || [];
+  const choice = (key, label, choices, now, pick, more = {}) => h("select", { "data-key": `${tab}.${key}`,
+    "aria-label": `${label}, ${kindIs} sessions`, ...more, onchange: (e) => pick(e.target.value) },
+    choices.map(([v, l]) => h("option", { value: String(v), selected: v === now }, l)));
   const routed = new Set();
-  const rows = ROLES.flatMap(([key, label, hint]) => {
+  const cells = { readers: readers(st, tab), ...providerCells(st, tab, p, save) };
+  for (const [key, label] of ROLES) {
     const current = p[key] || "";
     const usable = list.filter((m) => key === "vision_model" ? m.vision : m.tools !== false);
     const options = [];
-    if (key === "vision_model") options.push(h("option", { value: "", selected: !current }, "None (a model that can't see is told so)"));
+    if (key === "vision_model") options.push(["", "None (a model that can't see is told so)"]);
     // the model chosen, where the choices below don't have it: one its provider no longer lists, or lists without
     // what this choice asks of it (tool calls; for Images, that it sees, which a provider of your own doesn't say).
     // Left out, the list showed its first choice as if that were the one chosen (until Dec 2026)
     if (current && !usable.some((m) => m.id === current)) {
       const listed = list.some((m) => m.id === current);
-      options.push(h("option", { value: current, selected: true },
-        S.models[tab] && !listed ? `${current} (no longer listed)` : current));
+      options.push([current, S.models[tab] && !S.modelsError[tab] && !listed ? `${current} (no longer listed)` : shortModel(current, tab)]);
     }
-    for (const m of usable) options.push(h("option", { value: m.id, selected: m.id === current }, modelLabel(m, tab)));
-    const out = [h("div", { class: "model-row", title: hint }, h("label", {}, label),
-      h("select", { onchange: (e) => save({ [key]: e.target.value }) }, options))];
+    for (const m of usable) options.push([m.id, modelLabel(m, tab)]);
+    const shown = options.find(([v]) => v === current);
+    const select = choice(key, label, options, current, (v) => save({ [key]: v }), { title: shown ? shown[1] : null });
+    let route = null;
     if (p.kind === "standard" && current && !routed.has(current)) {
       routed.add(current);
-      const route = routeRow(st, tab, p, current);
-      if (route) out.push(route);
+      route = routePicks(st, tab, p, current);
     }
-    return out;
-  });
-  const prices = "Prices per million tokens: input / cached input / output";
-  const sealedBy = serviceOf(st, tab);
-  const lead = sealedBy === "tinfoil" ? `Tinfoil's models, every one end-to-end encrypted, post-quantum. ${prices}, as Tinfoil lists them`
-      + (PROVIDERS[p.provider] && PROVIDERS[p.provider].signsIn ? " for API use: on your plan you aren't charged them." : ".")
-    : sealedBy === "chutes" && tab === "tee" ? `Chutes' -TEE models, every one end-to-end encrypted (partial privacy). ${prices}.`
-    : sealedBy === "chutes" ? `Chutes' models that support tool calls: its -TEE ones (marked 🔐) end-to-end encrypted with `
-      + `partial privacy, the others in the clear. ${prices}.`
-    : tab === "private" ? `${prices}, including NanoGPT's 5% Private Mode markup.`
-    : tab === "tee" ? `${prices}.`
-      : `${providerName(st, tab)}'s models that support tool calls.${PROVIDERS[p.provider] && PROVIDERS[p.provider].prices ? ` ${prices}.` : ""}`
-        + (p.provider === "nanogpt" ? " When NanoGPT chooses the host, your subscription covers the models it includes; "
-          + "a host you choose is always paid per use." : "");
-  const reading = tab === "standard" || sealedBy ? `Loading ${providerName(st, tab)}'s models…`
-    : `Loading NanoGPT's ${tab === "tee" ? "TEE" : "private"} models…`;
-  // tabs, not the kind of session new ones start as (Start's): which kind's settings are shown here
-  return h("div", { class: "section", id: "settings" }, h("h3", {}, "Settings for each kind of session"),
-    tabs(tab, (pick) => { S.tab = pick; S.customUrl = ""; render(); }),
-    h("div", { class: "tab-body" },
-    h("div", { class: "row" }, chipOf(tab), tab === st.start ? h("span", { class: "small muted" }, "New sessions start as this kind.") : null),
-    // what this kind gives away, said here only when Start, above, doesn't already
-    tab === st.start ? null : warningOf(st, tab),
-    providerRows(st, tab, p, save),
-    h("p", { class: "lead" }, lead),
-    h("p", { class: "lead small" }, "Default is what sessions start with, and what checks each action in auto mode. Opus and "
-      + "Quick are what ", h("code", {}, "/model opus"), " and ", h("code", {}, "/model haiku"), " pick; Quick also runs "
-      + "Claude Code's background tasks. Images describes images for a model that can't see them."),
-    rows,
-    // where each session's effort starts: Claude Code's own (the editor's Effort, /effort) changes it
-    // in a session, and the model runs at whatever Claude Code says (proxy.py)
-    h("div", { class: "model-row" }, h("label", {}, "Effort"),
-      h("select", { onchange: (e) => save({ reasoning: e.target.value }) },
-        [["low", "Low (fastest)"], ["medium", "Medium"], ["high", "High (slow)"], ["max", "Max (slowest)"]]
-          .map(([v, l]) => h("option", { value: v, selected: p.reasoning === v }, l)))),
-    h("div", { class: "model-row" }, h("span", {}), h("div", { class: "small muted" },
-      "How much the models think at the start of each session. During a session, Claude Code's own Effort setting (or ",
-      h("code", {}, "/effort"), ") changes it. Low is the default: in a test of GLM-5.3 on four coding tasks, High gave the "
-      + "same results and took about four times as long. A model without the chosen level uses the nearest one it has: ",
-      tab === "private" ? "private models have no medium (it runs as high) or xhigh (it runs as max)." : "as its provider lists them.")),
-    // auto mode's checks of each action: their own effort (proxy.is_auto_mode_check), Claude Code's doesn't reach them
-    h("div", { class: "model-row" }, h("label", {}, "Checks"),
-      h("select", { onchange: (e) => save({ check_effort: e.target.value }) },
-        [["low", "Low (fastest)"], ["medium", "Medium"], ["high", "High (slow)"], ["max", "Max (slowest)"]]
-          .map(([v, l]) => h("option", { value: v, selected: (p.check_effort || "low") === v }, l)))),
-    h("div", { class: "model-row" }, h("span", {}), h("div", { class: "small muted" },
-      "How much the Default model thinks when it checks an action in auto mode, before the action runs. Claude Code's own "
-      + "Effort doesn't change it." + (["anthropic", "custom-anthropic"].includes(p.provider) ? " On an Anthropic-compatible provider, Claude Code's "
-        + "requests go as they are, and this setting isn't used." : ""))),
-    contextRows(tab, p, save),
+    cells[key] = route ? [h("div", { class: "row model" }, select, route[0]), route[1]] : select;
+  }
+  cells.reasoning = choice("reasoning", "Effort", LEVELS, p.reasoning, (v) => save({ reasoning: v }));
+  // shown as it runs: a setting its provider's requests don't carry can't be changed here
+  const asTheyAre = ["anthropic", "custom-anthropic"].includes(p.provider);
+  cells.check_effort = asTheyAre ? h("span", { class: "small muted" }, "As Claude Code asks")
+    : choice("check_effort", "Checks", LEVELS, p.check_effort || "low", (v) => save({ check_effort: v }));
+  cells.context = choice("context", "Context", CONTEXTS, p.context, (v) => save({ context: Number(v) }));
+  cells.web_search = [choice("web_search", "Web search", SEARCH_CHOICES, p.web_search,
+    (v) => save({ web_search: v }, "Saved. New sessions search this way.")),
+    // it goes through NanoGPT whatever the session's provider: without its key, sessions start with it off
+    st.key.stored || p.web_search === "off" ? null : h("span", { class: "small warn-text" }, "Off until Setup has a NanoGPT key")];
+
+  const smallest = list.filter((m) => [p.model, p.opus_model, p.fast_model].includes(m.id) && m.context)
+    .reduce((least, m) => Math.min(least, m.context), Infinity);
+  cells.notes = [
     S.modelsError[tab] ? h("div", { class: "warnbox" }, `The list of models couldn't be loaded: ${S.modelsError[tab]}`) : null,
-    S.models[tab] && !S.modelsLoading[tab] ? null : h("div", { class: "small muted row" }, h("span", { class: "spinner" }), reading),
-    searchPart(st, tab, p)));
+    !S.models[tab] && !S.modelsLoading[tab] ? h("button", { class: "small", onclick: () => { wantModels(tab); render(); },
+      title: `Asks ${providerName(st, tab)} for its list of models` }, `Show ${providerName(st, tab)}'s models`) : null,
+    smallest < p.context ? h("div", { class: "warnbox" }, `One of these models holds only ${Math.round(smallest / 1000)}K, `
+      + "so its requests would fail before Claude Code summarises: choose a smaller Context.") : null,
+    p.web_search === "best" && tab === "private" ? h("div", { class: "warnbox" }, h("b", {}, "These searches aren't private. "),
+      "Perplexity and Kagi may keep them. Linkup keeps nothing.") : null].filter(Boolean);
+  return cells;
+}
+
+// the three kinds' settings side by side, a column each; in a narrow window one of them, by its tab (style.css)
+function modelsSection(st) {
+  const kinds = SESSIONS.filter((k) => st.config && st.config.profiles[k]);
+  if (!kinds.length) return null;
+  const shown = S.tab || st.start;
+  const settings = Object.fromEntries(kinds.map((k) => [k, kindSettings(st, k)]));
+  const cell = (k, row, ...inside) => h("div", { class: `cell kind-${k} ${row}${k === st.start ? " now" : ""}${k === shown ? " shown" : ""}` }, ...inside);
+  const loading = (k) => (S.modelsLoading[k] ? h("span", { class: "spinner", title: `Loading ${providerName(st, k)}'s models…` }) : null);
+  const head = [h("div", { class: "name head" }), ...kinds.map((k) => cell(k, "head", h("b", {}, KINDS[k].label), chipOf(k), aboutKind(st, k),
+    loading(k)))];
+  const rows = ROWS.flatMap(([key, label, ...said]) => [h("div", { class: "name" }, label, said.length ? about(label, ...said) : null),
+    ...kinds.map((k) => cell(k, key, settings[k][key]))]);
+  const notes = kinds.some((k) => settings[k].notes.length)
+    ? [h("div", { class: "name" }), ...kinds.map((k) => cell(k, "notes", settings[k].notes))] : [];
+  return panel("settings", ["Settings for each kind of session", h("span", { class: "said" }, `New sessions are ${KINDS[st.start].label}`)],
+    // tabs, not the kind of session new ones start as (Start's): which kind's settings a narrow window shows
+    tabs(shown, (pick) => { S.tab = pick; S.customUrl = ""; render(); }),
+    h("div", { class: "matrix", style: `--kinds: ${kinds.length}` }, head, rows, notes));
 }
 
 // ------------------------------------------------------------------ what runs on it now
@@ -1046,13 +1172,10 @@ function sessionsSection(st) {
       s.began_on && !s.refused ? h("div", { class: "small muted" }, `Began in Claude Code as usual, on ${s.began_on}.`) : null,
       s.stops ? h("div", { class: "warnbox" }, h("b", {}, "Will stop at its next request: "), s.stops) : null);
   });
-  return h("div", { class: "section" }, h("h3", {}, "Running now"),
-    h("p", { class: "lead" }, list.length
-      ? "Claude Code sessions using DA Private Coder, what each runs on, and where its last answer came from. Claude Code "
-        + "not listed here is normal Claude Code, on Anthropic's servers."
-      : "No Claude Code sessions are using DA Private Coder. Any Claude Code you have open is normal Claude Code, "
-        + "on Anthropic's servers."),
-    rows);
+  return panel("running", ["Running now", list.length ? h("span", { class: "count" }, String(list.length)) : null,
+    about("Running now", "The Claude Code sessions using DA Private Coder, what each runs on, and where its last answer came from.")],
+    rows, h("div", { class: "small muted" }, list.length ? "Claude Code not listed here is normal Claude Code, on Anthropic's servers."
+      : "No Claude Code sessions are using DA Private Coder. Any you have open is normal Claude Code, on Anthropic's servers."));
 }
 
 // "Normal Claude Code": the editor's own, untouched, on Anthropic's servers ("" in editor-folders.json)
@@ -1082,8 +1205,8 @@ function editorSection(st) {
     const on = e.state === "on";
     return check(on || "optional", e.name,
       e.state === "other" ? `Off. ${e.name} starts Claude Code through another program (${e.value}), so DA Private Coder leaves it alone.`
-        : !on ? `Off. Claude Code in ${e.name} is normal everywhere.`
-          : e.mode === PER_FOLDER ? `On. Claude Code in ${e.name} follows the folder list below.`
+        : !on ? "Off. Claude Code there is normal everywhere."
+          : e.mode === PER_FOLDER ? "On. Claude Code there follows the folder list below."
             : `On, set by hand: every Claude Code session in ${e.name} is ${kindName(e.mode)}.`,
       e.state === "off" ? h("button", { class: "small", onclick: () => act("POST", "/api/editor", { name: e.name, on: true },
         `${e.name} now follows the folder list. It applies to new conversations.`) }, "Turn on") : null,
@@ -1095,12 +1218,12 @@ function editorSection(st) {
   // a folder's choice: a kind of session, or off the list (it then does as every other folder does)
   const rows = f.list.map((x) => h("div", { class: "item" },
     h("span", { class: "path", title: x.folder }, h("bdi", { dir: "ltr" }, x.folder)),
-    SESSIONS.includes(x.profile) ? chipOf(x.profile) : null,
-    h("select", { class: "inline", onchange: (e) => set({ folder: x.folder, profile: e.target.value },
+    h("select", { class: `inline kind-${x.profile}`, "data-key": `folder:${x.folder}`, "aria-label": `What ${x.folder} runs`,
+      onchange: (e) => set({ folder: x.folder, profile: e.target.value },
       `Saved. New conversations in this folder use ${modelsOf(e.target.value)}.`) },
       profileChoices(x.profile)),
-    h("label", { class: "tick small", title: "Ticked: every folder inside this one that isn't listed itself runs the same way. "
-      + "Not ticked: this folder only." }, h("input", { type: "checkbox", checked: !x.only,
+    h("label", { class: "tick small muted", title: "Ticked: every folder inside this one that isn't listed itself runs the same way. "
+      + "Not ticked: this folder only." }, h("input", { type: "checkbox", checked: !x.only, "data-key": `inside:${x.folder}`,
       onchange: (e) => set({ folder: x.folder, profile: x.profile, only: !e.target.checked },
         e.target.checked ? "Saved. The folders inside it run the same way." : "Saved. It applies to this folder only.") }), "folders inside too"),
     h("button", { class: "small ghost", title: `Remove from the list. This folder then uses ${kindName(f.other)}, like all other folders.`,
@@ -1111,7 +1234,7 @@ function editorSection(st) {
   const add = () => set({ folder: S.drafts.editorFolder || "", profile: "private" },
     "Added as Private. New conversations there use private models.")
     .then((done) => { if (done) { delete S.drafts.editorFolder; render(); } });
-  const addInput = h("input", { type: "text", class: "mono", value: S.drafts.editorFolder || "",
+  const addInput = h("input", { type: "text", class: "mono", value: S.drafts.editorFolder || "", "data-key": "editor.add", "aria-label": "Add a folder",
     placeholder: st.can_choose_folder ? "Add a folder: type its path, or Choose…" : "Add a folder: type its path",
     oninput: (e) => { S.drafts.editorFolder = e.target.value; }, onkeydown: (e) => { if (e.key === "Enter") add(); } });
   const addRow = h("div", { class: "row" }, addInput,
@@ -1121,52 +1244,24 @@ function editorSection(st) {
     })) }, "Choose…") : null,
     h("button", { class: "small", onclick: add }, "Add"));
 
-  const other = h("div", { class: "model-row" }, h("label", {}, "All other folders"),
-    h("select", { onchange: (e) => set({ other: e.target.value },
+  const other = h("div", { class: "item other" }, h("span", { class: "path plain" }, "All other folders"),
+    h("select", { class: "inline", "data-key": "editor.other", "aria-label": "What all other folders run", onchange: (e) => set({ other: e.target.value },
       `Saved. New conversations in all other folders use ${e.target.value ? modelsOf(e.target.value) : "normal Claude Code"}.`) },
       profileChoices(f.other, [["", NORMAL]])));
 
   const on = st.editors.some((e) => e.state === "on" && e.mode === PER_FOLDER);
-  return h("div", { class: "section" }, h("h3", {}, `Claude Code in ${names.join(" and ")}`),
-    h("p", { class: "lead" }, "Choose which folders' Claude Code uses DA Private Coder, each with the folders inside it or on its own. "
-      + "A folder opened from Start Claude Code is listed on its own. "
-      + "Turn DA Private Coder on in each editor for the list to apply there."),
+  return panel("editor", [`Claude Code in ${names.join(" and ")}`,
+    about(`Claude Code in ${names.join(" and ")}`, "Choose which folders' Claude Code uses DA Private Coder, each with the folders "
+      + "inside it or on its own. A folder opened from Start Claude Code is listed on its own. Turn DA Private Coder on in each "
+      + "editor for the list to apply there.",
+    "Changes apply to new conversations. A conversation already open in a folder whose setting changes stops at its next "
+      + "request: open a new Claude Code tab to continue.")],
     switches,
     f.error ? h("div", { class: "warnbox" }, f.error) : null,
-    h("div", { class: "small muted spaced" }, "Folders"),
-    rows.length ? h("div", { class: "recent" }, rows) : h("div", { class: "small muted" }, "No folders yet."),
-    addRow,
-    h("div", { class: "spaced" }), other,
-    SESSIONS.includes(f.other) ? warningOf(st, f.other) : null,
     on ? null : h("div", { class: "warnbox" }, `DA Private Coder is off in ${names.length > 1 ? "both editors" : names[0]}, so this list isn't used yet. Turn it on above.`),
-    h("div", { class: "small muted spaced" }, "Changes apply to new conversations. A conversation already open in a folder whose "
-      + "setting changes stops at its next request: open a new Claude Code tab to continue."));
-}
-
-// ------------------------------------------------------------------ web search
-
-// a profile's web search, under its models (the same tab)
-function searchPart(st, tab, p) {
-  const pick = (value, said) => act("POST", "/api/profile", { profile: tab, fields: { web_search: value } }, said);
-  const radio = (value, title, desc) => h("label", { class: "radio" },
-    h("input", { type: "radio", name: "search", checked: p.web_search === value,
-      onchange: () => pick(value, "Saved. New sessions search this way.") }),
-    h("div", {}, h("div", {}, title), h("div", { class: "small muted" }, desc)));
-  return h("div", { class: "subsection" }, h("h4", {}, `Web search in ${KINDS[tab].label} sessions`),
-    h("p", { class: "lead" }, "Claude Code's built-in search goes through Anthropic, so DA Private Coder replaces it with a search "
-      + "through NanoGPT. Claude Code asks you before each search, and a search that names this computer or contains a secret is "
-      + "blocked. No search is end-to-end encrypted."),
-    radio("zero-retention", "Keep nothing: Linkup only",
-      "Linkup doesn't store searches (zero data retention), and a search never falls back to another provider. Fewer results. "
-      + "NanoGPT and Linkup can still read each search."),
-    radio("best", "Best results: Perplexity and Kagi",
-      "Perplexity for answers, Kagi for finding sites. Not zero data retention: NanoGPT and the search provider can read each "
-      + "search, and the provider keeps it under its own policy."),
-    radio("off", "No web search", "Claude Code can still fetch a page if you give it the address."),
-    st.key.stored || p.web_search === "off" ? null : h("div", { class: "warnbox" }, searchNeedsNanogpt(),
-      " Add it in Setup."),
-    p.web_search === "best" && tab === "private" ? h("div", { class: "warnbox" }, h("b", {}, "Your sessions are private, but these searches aren't. "),
-      "Perplexity and Kagi may keep your searches. Choose Keep nothing to use Linkup, which doesn't.") : null);
+    h("div", { class: "folders" }, rows, other),
+    SESSIONS.includes(f.other) ? warningOf(st, f.other) : null,
+    addRow);
 }
 
 // ------------------------------------------------------------------ the enclaves
@@ -1175,13 +1270,6 @@ function searchPart(st, tab, p) {
 // attested" for RedPill's gateway); one logged before Nov 11 2026 doesn't say what was attested
 function attestedAs(t) {
   return t.attested_as || (t.level === "full" ? "TEE attested" : "TEE attested, only in part");
-}
-
-// whether a Private or TEE session is in use: new sessions start as one, a folder runs as one, or one is running
-function sealedInUse(st) {
-  const f = st.folders || {};
-  const kinds = [st.start, f.other, ...(f.list || []).map((x) => x.profile), ...(st.sessions || []).map((s) => s.kind)];
-  return kinds.some((k) => k === "private" || k === "tee");
 }
 
 // the check under way stopped (manager.stop_checks): what it waits on is let go of, and nothing it finds is kept. Until
@@ -1228,57 +1316,59 @@ function verifySection(st) {
       toast("The check was stopped: nothing it finds is kept.", "info", 4000);      // asked for: not a failure
     } finally { S.checking = ""; S.stopping = false; render(); }
   });
+  const when = (t) => (t ? h("span", { class: "muted" }, `${t.slice(0, 16).replace("T", " ")}: `) : null);
+  // a check's button, with its spinner and Stop while it runs (`key`: what S.checking holds then)
+  const button = (key, label, start, more = {}) => [h("button", { class: "small", disabled: Boolean(S.checking), ...more, onclick: start },
+    S.checking === key ? "Checking…" : label), S.checking === key ? [h("span", { class: "spinner" }), stopButton()] : null];
+  // an enclave: what it is, whether its last check held, what that found (`found`: an attestation) and its Check button
+  const enclave = (name, found, unchecked, explained, ...check) => h("div", { class: "attest" },
+    h("div", { class: "row" }, h("b", {}, name), found ? h("span", { class: "chip ok" }, `verified · ${suiteWords(found)}`)
+      : h("span", { class: "chip" }, "not checked yet"), about(name, found && found.summary, ...explained), h("span", { class: "grow" }), ...check),
+    // cut after two lines, and whole behind the ⓘ
+    found ? h("div", { class: "small found" }, when(found.t), found.summary) : h("div", { class: "small muted" }, unchecked),
+    found && found.key_sha256 ? h("div", { class: "fingerprint", title: `The enclave's key fingerprint (SHA-256): ${found.key_sha256}` },
+      `Key SHA-256 ${found.key_sha256}`) : null);
   const ta = st.tinfoil_attestation;
-  const tinfoil = serviceOf(st, "private") === "tinfoil" || ta ? [h("div", { class: "small muted spaced" }, "Tinfoil (preliminary)"),
-    ta ? h("div", { class: "attest" }, h("div", {}, h("span", { class: "chip ok" }, `verified · ${suiteWords(ta)}`), " ", ta.summary),
-      h("div", { class: "small muted" }, tinfoilChecked(ta, onPlan(st))),
-      ta.key_sha256 ? h("div", { class: "fingerprint" }, `Router key fingerprint (SHA-256): ${ta.key_sha256}`) : null)
-      : h("p", { class: "lead" }, "Not checked yet. A session on Tinfoil checks it before sending anything. You can also check it now (free, no key)."),
-    h("div", { class: "row" }, h("button", { disabled: Boolean(S.checking), onclick: () => run("", "tinfoil") },
-      S.checking === "tinfoil" ? "Checking…" : "Check Tinfoil now"), S.checking === "tinfoil" ? [h("span", { class: "spinner" }), stopButton()] : null)] : [];
-  // a TEE profile on Chutes: what its model's instances show without the key (a session checks each one's key too)
-  const chutes = serviceOf(st, "tee") === "chutes" && tee ? h("div", { class: "row" }, h("button", { disabled: Boolean(S.checking),
-    onclick: () => run(tee.model, "chutes"), title: "Chutes' public evidence for a nonce of ours, checked here: no key is sent" },
-    S.checking === tee.model ? "Checking…" : `Check ${tee.model}`), S.checking === tee.model ? [h("span", { class: "spinner" }), stopButton()] : null) : null;
+  const onTinfoil = serviceOf(st, "private") === "tinfoil";
+  const tinfoil = onTinfoil || ta ? enclave("Tinfoil's router", ta, "Free, no key. A session on Tinfoil checks it before sending anything.",
+    ["Preliminary.", ta ? tinfoilChecked(ta, onPlan(st)) : ""], ...button("tinfoil", "Check now", () => run("", "tinfoil"))) : null;
+  // NanoGPT's, unless private sessions run on Tinfoil and it was never checked: nothing of theirs uses it then
+  const nano = onTinfoil && !a ? null : enclave("NanoGPT private", a, "Free. Every session checks it before sending anything.",
+    ["Every session checks it before sending anything, and every five minutes after that."],
+    ...button("private", "Check now", () => run("")));
+  // the TEE profile's model: NanoGPT's shows its attestation to someone with a key; Chutes' public evidence, for a nonce
+  // of ours, to anyone (a session checks each instance's key too)
+  const chutes = serviceOf(st, "tee") === "chutes";
+  const teeButton = tee && chutes ? button(tee.model, "Check now", () => run(tee.model, "chutes"),
+    { title: "Chutes' public evidence for a nonce of ours, checked here: no key is sent" })
+    : tee && /^tee\//i.test(tee.model) ? button(tee.model, "Check now", () => run(tee.model), { disabled: Boolean(S.checking) || !st.key.stored,
+      title: st.key.stored ? null : "NanoGPT only shows a TEE model's attestation to someone with an API key" }) : [];
   // each TEE model's last attestation: what was attested ("TEE gateway attested": RedPill's gateway, not the
-  // machine that runs the model), then what that leaves to someone's word, then what was found
-  const teeRows = (st.tee_attestations || []).slice(0, 4).map((t) => h("div", { class: "attest" },
-    h("div", {}, h("span", { class: `chip ${t.error ? "bad" : t.level === "full" ? "ok" : "tee"}` }, t.error ? "failed" : attestedAs(t)),
-      " ", h("b", {}, t.model), t.error ? ` ${t.error}` : ""),
-    t.what ? h("div", { class: "small" }, t.what) : null,
-    // what each shortfall costs, as its tooltip (manager.tee_attestations: llm/tee.py SHORTFALL_COSTS)
-    t.error ? null : h("div", { class: "small muted", title: (t.costs || []).join("\n\n") || null }, t.summary),
-    h("div", { class: "small muted" }, `Checked ${t.t ? t.t.slice(0, 16).replace("T", " ") : ""}.`)));
-  // folded while no Private or TEE session is in use: its checks are theirs (open or shut as the user leaves it)
-  const open = S.verifyOpen === null ? sealedInUse(st) : S.verifyOpen;
-  const said = a ? `Private: verified ${a.t ? a.t.slice(0, 10) : ""}` : "Private: not checked yet";
-  // kept as the user leaves it: a toggle that only says how it was drawn (one drawn open sends one too) isn't theirs,
-  // and kept, it never folded itself again
-  return h("details", { class: "section fold", open, ontoggle: (e) => { if (e.target.open !== open) S.verifyOpen = e.target.open; } },
-    h("summary", {}, h("h3", {}, "Enclave checks", h("span", { class: "small muted fold-said" },
-      `${said} · TEE: ${(st.tee_attestations || []).length ? "checked" : "none checked"}`))),
-    h("div", { class: "small muted" }, "Private models"),
-    a ? h("div", { class: "attest" },
-      h("div", {}, h("span", { class: "chip ok" }, `verified · ${suiteWords(a)}`), " ", a.summary),
-      h("div", { class: "small muted" }, `Last checked ${a.t ? a.t.slice(0, 16).replace("T", " ") : ""}. Every session also checks it before sending anything, and every five minutes after that.`),
-      a.key_sha256 ? h("div", { class: "fingerprint" }, `Enclave key fingerprint (SHA-256): ${a.key_sha256}`) : null)
-      : h("p", { class: "lead" }, "Not checked yet. Every session checks it before sending anything. You can also check it now (free)."),
-    h("div", { class: "row" }, h("button", { disabled: Boolean(S.checking), onclick: () => run("") },
-      S.checking === "private" ? "Checking…" : "Check now"), S.checking === "private" ? [h("span", { class: "spinner" }), stopButton()] : null),
-    ...tinfoil,
-    h("div", { class: "small muted spaced" }, "TEE models"),
-    teeRows.length ? teeRows : h("p", { class: "lead" }, "None checked yet. A TEE session checks each model's enclave before sending it anything, and every 15 minutes after that. You can also check one now (this needs your NanoGPT key)."),
-    tee && /^tee\//i.test(tee.model) ? h("div", { class: "row" }, h("button", { disabled: Boolean(S.checking) || !st.key.stored, onclick: () => run(tee.model),
-      title: st.key.stored ? "" : "NanoGPT only shows a TEE model's attestation to someone with an API key" },
-      S.checking === tee.model ? "Checking…" : `Check ${tee.model}`), S.checking === tee.model ? [h("span", { class: "spinner" }), stopButton()] : null) : null,
-    chutes,
+  // machine that runs the model), then what that leaves to someone's word; what was found, and what each shortfall
+  // costs (manager.tee_attestations: llm/tee.py SHORTFALL_COSTS), behind its ⓘ
+  // the profile's own model first, however long ago: left out behind newer ones, it read as not checked
+  const own = (t) => Number(Boolean(tee) && t.model === tee.model);
+  const last = [...(st.tee_attestations || [])].sort((x, y) => own(y) - own(x)).slice(0, 4);
+  const teeRows = last.map((t) => h("div", { class: "attest" },
+    h("div", { class: "row" }, h("b", {}, t.model), h("span", { class: `chip ${t.error ? "bad" : t.level === "full" ? "ok" : "tee"}` },
+      t.error ? "failed" : attestedAs(t)), t.error ? null : about(t.model, t.summary, ...(t.costs || [])), h("span", { class: "grow" }),
+      ...(own(t) ? teeButton : [])),
+    h("div", { class: `small${t.error ? " bad-text" : ""}` }, when(t.t), t.error || t.what || t.summary)));
+  if (tee && !last.some(own)) teeRows.unshift(h("div", { class: "attest" },
+    h("div", { class: "row" }, h("b", {}, tee.model), h("span", { class: "chip" }, "not checked yet"), h("span", { class: "grow" }), ...teeButton),
+    h("div", { class: "small muted" }, "A TEE session checks it before sending it anything.")));
+  return panel("verify", ["Enclave checks", about("Enclave checks", "A session checks the enclave of what it runs on before sending it "
+    + "anything: a private model's again every five minutes, a TEE model's every 15. Check now does the same without a session.")],
+    ...(onTinfoil ? [tinfoil, nano] : [nano, tinfoil]),
+    teeRows,
     // Name the provider behind each TEE reply (config.py tee_name_upstreams): off by default, and what it does said
     // beside it (SealedLore's, the author's, Nov 11 2026): the one request that goes to RedPill directly, not through
     // NanoGPT. Running sessions follow it from their next reply
-    st.config ? h("label", { class: "radio spaced" }, h("input", { type: "checkbox", checked: Boolean(st.config.tee_name_upstreams),
-      onchange: (e) => act("POST", "/api/tee-names", { on: e.target.checked }, e.target.checked
+    st.config ? h("div", { class: "radio" }, h("label", { class: "tick" }, h("input", { type: "checkbox", checked: Boolean(st.config.tee_name_upstreams),
+      "data-key": "tee.names", onchange: (e) => act("POST", "/api/tee-names", { on: e.target.checked }, e.target.checked
         ? "TEE replies name the provider that ran them, from the next one." : "Nothing more is asked of api.redpill.ai.") }),
-      h("div", {}, h("div", {}, "Name the provider behind each TEE reply"), h("div", { class: "small muted" }, st.tee_upstreams_note))) : null);
+      "Name the provider behind each TEE reply"), about("Name the provider behind each TEE reply", st.tee_upstreams_note),
+      h("span", { class: "small muted" }, "Asks api.redpill.ai, which sees your internet address.")) : null);
 }
 
 // ------------------------------------------------------------------ usage
@@ -1298,7 +1388,7 @@ function chutesTip() {
     + "aegis library, admitted by Chutes' signature, not measured). Its reply streamed, each piece held to its number.";
 }
 
-// Usage's line while it is folded: what today and this month cost, and how many requests today
+// Usage's heading: what today and this month cost, and how many requests today
 function usageSaid(u) {
   const n = u.requests_today;
   return `${money(u.today) || "$0.00"} today (${n} request${n === 1 ? "" : "s"}) · ${money(u.month) || "$0.00"} this month`;
@@ -1314,7 +1404,7 @@ function usageSection(st) {
       : r.what + (r.kind === "vision" ? " (image)" : "") + (r.check ? " (auto mode check)" : "") + where;
     const row = h("tr", { class: r.error ? "bad has-note" : "" },
       h("td", {}, r.t.slice(5, 16)),
-      h("td", { title: r.asked_for ? `Claude Code asked for ${r.asked_for}` : "" }, what),
+      h("td", { class: "what", title: what + (r.asked_for ? `\nClaude Code asked for ${r.asked_for}` : "") }, what),
       h("td", {}, h("span", { class: `chip ${chip}`, title: means || null }, how)),
       h("td", { class: "num" }, tokens(r.input)),
       h("td", { class: "num" }, tokens(r.cached)),
@@ -1324,100 +1414,80 @@ function usageSection(st) {
     // what went wrong, under it and wrapped: a column of its own would be off the window's edge
     return r.error ? [row, h("tr", { class: "bad note" }, h("td", { colspan: "7" }, r.error))] : [row];
   });
-  // folded until opened (and kept open or shut as the page is drawn again every 20 s): its list of requests and
-  // their errors took up the middle of the window
-  return h("details", { class: "section fold", open: S.usageOpen, ontoggle: (e) => { S.usageOpen = e.target.open; } },
-    h("summary", {}, h("h3", {}, "Usage", h("span", { class: "small muted fold-said" }, usageSaid(u)))),
-    h("div", { class: "totals" },
-      h("div", {}, h("div", { class: "big" }, money(u.today) || "$0.00"), h("div", { class: "small muted" }, `today, ${u.requests_today} requests`)),
-      h("div", {}, h("div", { class: "big" }, money(u.month) || "$0.00"), h("div", { class: "small muted" }, "this month"))),
-    rows.length ? h("div", { class: "usage-box" }, h("table", { class: "usage" },
-      h("thead", {}, h("tr", {}, ["When", "Model", "Sent", "In", "Cached", "Out", "Cost"].map((c) => h("th", {}, c)))),
-      h("tbody", {}, rows))) : h("p", { class: "lead" }, "Nothing yet. Each request's cost will show here, never its content."),
-    rows.length ? h("div", { class: "small muted spaced" }, "Sent: sealed = end-to-end encrypted · TEE = to an attested "
-      + "enclave (for most TEE models RedPill's gateway, which passes it on to the machine running the model), through "
-      + "NanoGPT, which can read it · clear = unencrypted, readable by the provider · not sent = stopped on this computer. "
-      + "Each TEE reply is checked against the record its enclave signed: verified (the same, byte for byte), signed "
+  return panel("usage", ["Usage", h("span", { class: "said" }, usageSaid(u)),
+    about("Usage", "Each request, its tokens and its cost, never its content. The request log's address is in Setup.",
+      "Sealed: end-to-end encrypted. TEE: to an attested enclave (for most TEE models RedPill's gateway, which passes it on to "
+      + "the machine running the model), through NanoGPT, which can read it. Clear: unencrypted, readable by the provider. Not "
+      + "sent: stopped on this computer.",
+      "Each TEE reply is checked against the record its enclave signed: verified (the same, byte for byte), signed "
       + "(its text couldn't be compared), ⚠ not verified (no record could be read), or ⚠ check failed. Only a verified "
       + "or signed reply shows its request reached the attested enclave: one with no reply to check is ⚠ not shown to "
-      + "reach it. Hover over a mark for what in it is the gateway's word.") : null);
-}
-
-// ------------------------------------------------------------------ this app
-
-function appSection(st) {
-  return h("div", { class: "section" }, h("h3", {}, "This app"),
-    h("div", { class: "row small" }, "Colours:",
-      // kept in the state the page is drawn from, too: drawn again before it was saved (a tab clicked), the page took
-      // the colours back (until Nov 2026)
-      h("select", { onchange: (e) => {
-        S.state.theme = e.target.value; applyTheme(e.target.value);
-        act("POST", "/api/theme", { theme: e.target.value }, "Saved.");
-      } },
-        [["dark", "Dark"], ["light", "Light"], ["system", "Match my system"]].map(([v, l]) => h("option", { value: v, selected: st.theme === v }, l)))),
-    h("div", { class: "paths" },
-      st.config ? h("div", {}, "Settings: ", h("span", { class: "mono" }, st.config.path)) : null,
-      h("div", {}, "Request log: ", h("span", { class: "mono" }, st.usage.log)),
-      h("div", {}, `DA Private Coder ${st.version}`)),
-    // what closing the window does: in the tray, DA Private Coder is still open and its sessions go on
-    st.tray ? h("div", { class: "small muted spaced" }, "Closing this window keeps DA Private Coder running in the tray, so "
-      + "sessions using it keep working. You can also quit from the tray icon.")
-      : DESKTOP ? h("div", { class: "small muted spaced" }, "Closing this window quits DA Private Coder.") : null,
-    h("div", { class: "row spaced" }, h("button", { class: "small", onclick: () => guarded(async () => {
-      await api("POST", "/api/quit", {});
-      clearInterval(looking);
-      document.body.replaceChildren(h("p", { class: "lead" }, "DA Private Coder has quit. Sessions that were using it stop "
-        + "at their next request; open DA Private Coder again to continue them. Normal Claude Code isn't affected."));
-    }) }, "Quit"), h("span", { class: "small muted" }, "Stops every session using DA Private Coder at its next request.")));
+      + "reach it. Hover over a mark for what in it is the gateway's word.")],
+    rows.length ? h("table", { class: "usage" },
+      h("thead", {}, h("tr", {}, ["When", "Model", "Sent", "In", "Cached", "Out", "Cost"].map((c) => h("th", {}, c)))),
+      h("tbody", {}, rows)) : h("div", { class: "small muted" }, "Nothing yet. Each request's cost will show here, never its content."));
 }
 
 // ------------------------------------------------------------------ the page
+
+// The panels and where they stand: Start and what runs now on the left; the settings beside them, over the editor's
+// folders and usage, and the enclaves and Setup. Setup comes first, across the window, if it was still needed when the
+// window opened. In a narrow window they follow one another in this order (style.css)
+function layout(setupFirst, section) {
+  const box = (name, ...inside) => h("div", { class: name }, ...inside);
+  return [setupFirst ? section("setup") : null,
+    box("left", section("start"), section("sessions")),
+    box("main", section("models"),
+      box("lower", box("mid", section("editor"), section("usage")), box("side", section("verify"), setupFirst ? null : section("setup"))))]
+    .filter(Boolean);
+}
 
 function render() {
   const st = S.state;
   if (!st) return;
   applyTheme(st.theme);
   renderTop(st);
-  const scroll = $("#page").scrollTop;
+  renderBar(st);
+  const page = $("#page");
   // where Setup goes is settled once, as the window opens: choosing a provider there whose key isn't stored yet
   // (Tinfoil, say) made it needed again and moved the whole section to the top, and back on choosing NanoGPT
   if (S.setupFirst === null) S.setupFirst = needsSetup(st);
   const sections = { setup: setupSection, start: startSection, sessions: sessionsSection, editor: editorSection,
-    models: modelsSection, verify: verifySection, app: appSection, usage: usageSection };
-  const focused = fieldAt($("#page"), document.activeElement);
-  $("#page").replaceChildren(...pageOrder(S.setupFirst).map((name) => sections[name](st)).flat().filter(Boolean));
-  $("#page").scrollTop = scroll;
-  fieldBack($("#page"), focused);
+    models: modelsSection, verify: verifySection, usage: usageSection };
+  const scroll = page.scrollTop, scrolled = scrollsAt(page), focused = fieldAt(page, document.activeElement);
+  page.className = S.setupFirst ? "setup-first" : "";
+  page.replaceChildren(...layout(S.setupFirst, (name) => sections[name](st)));
+  page.scrollTop = scroll;
+  scrollsBack(page, scrolled);
+  fieldBack(page, focused);
 }
 
-// The field with the focus, by where it is (its section, and its place among that section's fields), and where in
-// its text the cursor was: the page is drawn anew, and a field drawn again in its place is given them back. The
-// list of models arriving as the window opened took the focus from the project folder being typed, and the rest of
-// the path went nowhere; a list changed with the keyboard lost it too (until Nov 2026).
+// where each panel is scrolled to, by its name: the page is drawn anew at every look, and a list of requests being read
+// went back to its top
+function scrollsAt(page) {
+  return Object.fromEntries([...page.querySelectorAll("[data-scroll]")].map((el) => [el.dataset.scroll, el.scrollTop]));
+}
+function scrollsBack(page, at) {
+  for (const el of page.querySelectorAll("[data-scroll]")) if (at[el.dataset.scroll]) el.scrollTop = at[el.dataset.scroll];
+}
+
+// The field with the focus, by its name (data-key: which setting of which kind of session it is), and where in its
+// text the cursor was: the page is drawn anew, and the same field is given them back. The list of models arriving as
+// the window opened took the focus from the project folder being typed, and the rest of the path went nowhere; a list
+// changed with the keyboard lost it too (until Nov 2026). By its name, not its place: with three kinds of session side
+// by side, a list arriving for one adds fields before another's, and the next key would have changed that one instead.
 const FIELDS = "input, select, textarea";
 function fieldAt(page, el) {
-  if (!el || !el.matches || !el.matches(FIELDS) || !page.contains(el)) return null;
-  const sections = [...page.children];
-  const section = sections.find((s) => s.contains(el));
-  if (!section) return null;
+  if (!el || !el.matches || !el.matches(FIELDS) || !page.contains(el) || !el.dataset.key) return null;
   let start = null, end = null;
   try { start = el.selectionStart ?? null; end = el.selectionEnd ?? null; } catch { /* a field without a cursor */ }
-  return { section: sections.indexOf(section), index: [...section.querySelectorAll(FIELDS)].indexOf(el),
-    tag: el.tagName, type: el.type || "", start, end };
+  return { key: el.dataset.key, start, end };
 }
 function fieldBack(page, at) {
-  const section = at && page.children[at.section];
-  const el = section ? section.querySelectorAll(FIELDS)[at.index] : null;
-  if (!el || el.tagName !== at.tag || (el.type || "") !== at.type) return;
+  const el = at && [...page.querySelectorAll(FIELDS)].find((f) => f.dataset.key === at.key);
+  if (!el) return;
   el.focus({ preventScroll: true });
   if (at.start !== null) try { el.setSelectionRange(at.start, at.end); } catch { /* a field without a cursor */ }
-}
-
-// The window's sections, in order: Setup first if it was still needed when the window opened, else near the end;
-// Usage, whose list of requests grows long, last of all, folded until opened
-function pageOrder(setupFirst) {
-  return [setupFirst && "setup", "start", "sessions", "editor", "models", "verify", !setupFirst && "setup", "app",
-    "usage"].filter(Boolean);
 }
 
 async function refresh() {
@@ -1425,20 +1495,18 @@ async function refresh() {
   take(n, await api("GET", "/api/state"));
 }
 
-// the list of models of the tab shown, asked for unless it is there or on its way (not while drawing). The tab follows
-// Start's kind until one is picked, and choosing that kind showed its tab without asking for its list: "Loading
-// NanoGPT's TEE models…" stayed for good (until Nov 2026)
+// a kind's list of models, asked for unless it is there or on its way (not while drawing), by whatever shows it: until
+// Nov 2026 choosing a kind showed its settings without asking for its list, and "Loading…" stayed for good
 function wantModels(tab) {
   if (S.models[tab] || S.modelsLoading[tab]) return;
   S.modelsLoading[tab] = -1;
   setTimeout(() => loadModels(tab), 0);
 }
 
-// a profile's list of models (the one shown when not said). Only the last one asked for is kept: the list of an
+// a profile's list of models. Only the last one asked for is kept: the list of an
 // address left behind, slower to answer (one that never did, after 30 s), came after the new address's and put its
-// error in its place (until Nov 2026). While one is on its way, the tab says so (S.modelsLoading)
+// error in its place (until Nov 2026). While one is on its way, its column says so (S.modelsLoading)
 async function loadModels(profile, fresh = false) {
-  profile = profile || S.tab || (S.state && S.state.start) || "private";
   const n = ++S.modelsAsked;
   S.modelsLoading[profile] = n;
   let models = [], error = "";
@@ -1454,7 +1522,13 @@ async function loadModels(profile, fresh = false) {
   render();
 }
 
-$("#refresh-btn").addEventListener("click", () => guarded(async () => { S.hosts = {}; await refresh(); await loadModels("", true); }));
+$("#refresh-btn").addEventListener("click", () => guarded(async () => { S.hosts = {}; await refresh();
+  // the lists shown, of the kinds whose list was asked for
+  await Promise.all(Object.keys(S.models).map((kind) => loadModels(kind, true))); }));
+// what an ⓘ says is put away by a click elsewhere, Escape, or the window made another size
+document.addEventListener("pointerdown", (e) => { if (!(e.target instanceof Element) || !e.target.closest("#about, .about")) closeAbout(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAbout(); });
+window.addEventListener("resize", closeAbout);
 
 // A link or a file dropped on the window would load in its place: in the app window, a web page (or a
 // file) where DA Private Coder's was, as if it were the app's. Every drop is cancelled, but for words
@@ -1491,7 +1565,7 @@ async function lookAgain() {
 }
 function begin() {
   looking = setInterval(lookAgain, 20000);
-  guarded(async () => { await refresh(); await loadModels(); });
+  guarded(refresh);              // the lists of models are asked for by what shows them (wantModels)
 }
 // in a browser opened on a one-time code: the token first, for it (launchToken)
 if (!LAUNCH) begin();

@@ -157,7 +157,7 @@ from gi.repository import GLib, Gtk, WebKit2  # noqa: E402
 shot = f"{OUT}/{NAME}.png"
 window = Gtk.OffscreenWindow()
 view = WebKit2.WebView()
-view.set_size_request(600, 1500)
+view.set_size_request(1520, 980)            # the window's own size (app.py WINDOW_SIZE): the whole dashboard
 window.add(view)
 window.show_all()
 

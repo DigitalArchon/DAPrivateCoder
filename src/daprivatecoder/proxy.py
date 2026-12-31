@@ -1571,7 +1571,7 @@ class Proxy:
             # of 16K tokens or more in 123, two cut off at 32K, where the translation, which never passes it on, gave
             # none in 128). The effort says how much the model reasons, as in the translation; it still shows it
             data.pop("thinking", None)
-            # the host chosen for it (the window's Runs on), as on chat completions: NanoGPT's Anthropic endpoint takes
+            # the host chosen for it (in the window, beside the model), as on chat completions: NanoGPT's Anthropic endpoint takes
             # the same field (measured: a request pinned to a host was billed, not covered by the subscription)
             route = self.profile.routes.get(model)
             data.update(routes.body(self.provider, route))
